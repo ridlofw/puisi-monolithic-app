@@ -230,7 +230,45 @@ Aturan ini ditambahkan setelah uji laptop menghasilkan rasio 16x yang semata-mat
 
 ## 10. Hasil
 
-Diisi sesudah run resmi.
+Angka run resmi diisi sesudah run ulang. Run pertama dicatat apa adanya di bawah sebagai bukti "sebelum perbaikan".
+
+### 10a. U3 pertama, 29 Nov 2026 (sebelum perbaikan)
+
+Skenario 1, tiap tahap 20 detik, jam UTC. Single dijalankan lebih dulu, lalu Scalable.
+
+| Pengguna | Single mulai | Scalable mulai | 504 Scalable (semua tepat ~3.002 ms) |
+|---|---|---|---|
+| 10 | 07:42:36 | 07:44:48 | 0 |
+| 40 | 07:43:01 | 07:45:14 | 18 |
+| 80 | 07:43:26 | 07:45:41 | 24 |
+| 160 | 07:43:51 | 07:46:06 | 143 |
+| 320 | 07:44:26 | 07:46:32 | 56 |
+
+- rps puncak Scalable 1.133 dan Single 552 (2,05 kali). SLO patah di 40 sampai 80 pengguna di keduanya.
+- **Single**: nol 504. Galatnya 503 dan habis waktu 10 detik; sebabnya RAM habis lalu swap (`vmstat`: tersedia 65 MB, iowait 53%, `so` 8 MB/s pada 07:44).
+- **Scalable**: semua 504 adalah `upstream timed out (110) while connecting to upstream` dari gateway ke VIP poem-service (`proxy_connect_timeout 3s`).
+
+Hasil pemeriksaan sesudah run (CloudShell, hanya baca):
+
+| Dugaan | Bukti | Kesimpulan |
+|---|---|---|
+| Kredit CPU t3 habis | 9 instance `unlimited`, saldo 0 sampai 16 tapi tidak terkuras, surplus ditagih 0 (metrik surplus CloudWatch bisa terlambat muncul) | bukan penyebab |
+| Worker Apache habis | poem-service global 3 replika (s4, s5, s6), Apache prefork bawaan `MaxRequestWorkers 150`; AH00161 tercatat sekali pukul 07:46:43. Tetapi `ListenOverflows = ListenDrops = 0` di ketiga replika, jadi antrean accept tidak pernah meluap, dan 40 klien bersamaan langsung ke satu replika (tanpa gateway) selesai 10.720 dari 10.720 | bukan penyebab 504 connect |
+| Memori | s4 dan s5 turun ke tersedia 140 sampai 149 MB, swap ~480 sampai 490 MB, load 17 dan 13 pada 07:46:47. Satu anak Apache ~2,2 MB memori pribadi, jadi bukan memori Apache itu sendiri | nyata di tahap 160 dan 320; sebab pastinya belum dipisah (poem-db, router, relay, consumer berbagi server) |
+| Tabel conntrack kernel penuh | `nf_conntrack: table full, dropping packet` di netns container poem-service pada **s4, s5, s6** sejak 07:46:20 sampai 07:46:51 UTC (50, 50, 40 baris; log kernel dibatasi lajunya); batas bawaan 65.536; gateway s1 sampai s3 tidak punya baris itu. Semua 241 baris `upstream timed out` di log gateway jatuh pada menit 07:45 (42) dan 07:46 (199), semuanya `while connecting`, semuanya ke satu alamat VIP 10.0.2.51:8080 | **penyebab terbukti untuk 504 di tahap 160 dan 320** (menit 07:46, 199 dari 241). Paket SYN yang dibuang menimbulkan ulang di 1 dan 3 detik, cocok dengan 3.002 ms |
+| 504 di tahap 40 dan 80 | 42 timeout pada menit 07:45, sebelum pesan "table full" pertama (07:46:20) | **belum dijelaskan**. Jangan dihubungkan ke Apache atau conntrack sebelum run ulang |
+
+Catatan: dua kali pencarian log gateway yang memakai `--until` gagal karena versi Docker ini tidak punya opsi itu; yang dipakai hanya `--since 07:25:00Z`.
+
+### 10b. Revisi sesudah U3
+
+| Perubahan | Berlaku untuk | Alasan |
+|---|---|---|
+| `services/puisi/apache-prefork.conf`: `MaxRequestWorkers 40`, `ServerLimit 40`, `StartServers 20`, `MinSpareServers 20`, `MaxSpareServers 40` | **Single dan Scalable** (image `services/puisi` yang sama; angka sama supaya perbandingan setara) | batasi konkurensi, koneksi MySQL tetap (`max_connections` 100), dan CPU yang berebut di server 2 vCPU; siapkan worker di awal. Tidak dijanjikan memperbaiki 504 |
+| `9server.sh conntrack` dan baris di user-data `luncurkan`: `nf_conntrack_max` 65.536 menjadi 131.072, disimpan di `/etc/sysctl.d/99-puisi-conntrack.conf` | **khusus Scalable** (9 server) | tabel penuh terjadi di jalur VIP Swarm dan overlay yang tidak ada di Single (Single satu host dengan bridge Docker, nol 504). Batas ini global: namespace container membacanya langsung tanpa restart (diuji di s4: host dan container poem-service sama-sama 131072) |
+| `proxy_connect_timeout 3s` **tidak diubah** | | melonggarkan hanya menyembunyikan masalah dan membuat perbandingan tidak setara |
+
+Dipantau saat run ulang: baris `table full` di `dmesg` (`9server.sh conntrack` mencetak jumlahnya), `ListenOverflows` dan `ListenDrops`, jumlah 504 per tahap, dan memori s4 sampai s6. Bila 504 di tahap 40 dan 80 tetap ada, penyebabnya bukan salah satu dari ketiganya.
 
 ## 11. Keterbatasan dan revisi
 

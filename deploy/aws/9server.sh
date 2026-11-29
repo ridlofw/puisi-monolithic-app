@@ -34,6 +34,7 @@
 #   bash 9server.sh meta                     # commit, image, replika, tipe server, kredit CPU (bukti)
 #   bash 9server.sh pantau1menit             # coba detailed monitoring CloudWatch 1 menit
 #   bash 9server.sh kredit 180               # kredit CPU, termasuk surplus yang ditagih
+#   bash 9server.sh conntrack [131072]       # naikkan batas tabel conntrack kernel di 9 server (bawaan 65536), tersimpan di /etc/sysctl.d
 #
 # TAG IMAGE (sejak kode Pison Bab 10 dan 11 digabung ke main): semua image dibangun dan dipasang dengan TAG (bawaan v4), gateway final dengan
 # GATEWAY_TAG (bawaan ${TAG}-gw). Contoh memperbarui sistem yang berjalan tanpa menimpa image lama (satu-satunya jalan mundur):
@@ -141,6 +142,8 @@ exec > /var/log/puisi-user-data.log 2>&1
 set -x
 dnf install -y docker git
 systemctl enable --now docker
+# tabel conntrack kernel (bawaan 65536) penuh saat beban tinggi lewat VIP Swarm: paket dibuang, gateway kena timeout connect 3 detik
+modprobe nf_conntrack; echo 'net.netfilter.nf_conntrack_max=131072' > /etc/sysctl.d/99-puisi-conntrack.conf; sysctl -p /etc/sysctl.d/99-puisi-conntrack.conf
 fallocate -l 3G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab
 mkdir -p /opt/puisi
 touch /var/log/puisi-siap
@@ -811,6 +814,22 @@ kredit() {
   done < "$TSV"
 }
 
+# conntrack [batas]: naikkan batas tabel conntrack kernel di 9 server (bawaan 65536, di sini 131072) dan simpan di /etc/sysctl.d supaya
+# bertahan sesudah reboot. Stress test U3 29 Nov 2026: di s4, s5, s6 kernel mencatat "nf_conntrack: table full, dropping packet" pada
+# 07:46:20 sampai 07:46:51 UTC, saat gateway kena "upstream timed out ... while connecting" (timeout connect 3 detik) ke VIP poem-service.
+# Batas ini global: namespace container ikut membacanya tanpa restart. Keluaran: batas, isi tabel sekarang, jumlah baris "table full" di dmesg.
+conntrack() {
+  local batas="${1:-131072}" i d
+  case "$batas" in ''|*[!0-9]*) gagal "batas harus angka, mis. 131072" ;; esac
+  d="$(mktemp -d)"
+  for i in 1 2 3 4 5 6 7 8 9; do
+    ( ssm "$i" "modprobe nf_conntrack 2>/dev/null; sysctl -w net.netfilter.nf_conntrack_max=$batas >/dev/null && echo net.netfilter.nf_conntrack_max=$batas > /etc/sysctl.d/99-puisi-conntrack.conf && echo \"max=\$(cat /proc/sys/net/netfilter/nf_conntrack_max) isi=\$(cat /proc/sys/net/netfilter/nf_conntrack_count) table_full_di_dmesg=\$(dmesg 2>/dev/null | grep -c 'table full')\"" > "$d/$i" 2>&1 ) &
+  done
+  wait
+  for i in 1 2 3 4 5 6 7 8 9; do sed "s/^/s$i: /" "$d/$i"; done
+  rm -rf "$d"
+}
+
 case "${1:-}" in
   luncurkan) luncurkan 2>&1 | bersih ;;
   tarik)     tarik 2>&1 | bersih ;;
@@ -847,5 +866,6 @@ case "${1:-}" in
   meta)      meta 2>&1 | bersih ;;
   pantau1menit) pantau1menit 2>&1 | bersih ;;
   kredit)    shift; kredit "$@" 2>&1 | bersih ;;    # bash 9server.sh kredit [menit]
+  conntrack) shift; conntrack "$@" 2>&1 | bersih ;; # bash 9server.sh conntrack [batas]
   *) sed -n '2,28p' "$0" ;;
 esac
