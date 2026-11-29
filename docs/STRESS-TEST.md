@@ -287,6 +287,17 @@ Ringkasan U3 ulang (08:44:36 sampai 08:49:03 UTC; angka dari Pison, bukti mentah
 
 Batas 40 worker Apache terbukti: keduanya 0% galat sampai 320 pengguna. Single masih swap di tahap 160 sampai 320 (tersedia 70 MB, iowait 42%) tetapi tidak ambruk, hanya lambat. Catatan jujur: Scalable lulus SLO hanya sampai 40 pengguna (Single sampai 80) karena sisa 504 connect 3 detik dan keterlambatan 1,0 detik di tahap 40 sampai 160 (di bawah); keunggulan Scalable ada di rps puncak dan P99 beban tinggi, bukan di ambang SLO.
 
+**Tahap tambahan 640 dan 1280 pengguna (09:32:36 sampai 09:34:36 UTC)**, untuk mencari titik hancur total. CPU penembak 11 sampai 36%, tidak jenuh, jadi tidak ada tanda `*`.
+
+| Pengguna | Single (rps sukses, galat) | Scalable (rps sukses, galat) |
+|---|---|---|
+| 640 | 598, 0,28% | 1.306, 3,94% |
+| 1280 | 379, **84,7%** (hancur total: 39.427 HTTP 500 cepat, ±90 ms, dari poem-service) | 1.423, 4,3% (tetap berdiri) |
+
+Catatan alat: ringkasan lama `stres_banding.py` menghitung semua respons selesai sebagai rps, jadi Single 1280 terbaca 2.409 rps (rasio 0,59 kali) padahal yang sukses hanya 379. Diperbaiki di commit `39ce26d`: puncak, titik jenuh, grafik, dan rasio memakai `rps_sukses`; tabel menampilkan juga `rps semua`. Dengan angka sukses, rps puncak Scalable 1.423 melawan Single 598 (sekitar 2,4 kali).
+
+Pemeriksaan sesudah tahap tinggi (09:38 sampai 09:40 UTC, hanya baca): `table full` tidak bertambah (tetap 50 / 50 / 40, terakhir 07:46:48 sampai 07:46:51), isi conntrack 491 / 520 / 120 dari 131.072. Memori s4 sampai s6 tidak memburuk: tersedia 925 / 931 / 935 MB, swap 576 / 567 / 494 MB (sebelumnya 582 / 573 / 501), jadi batas 40 worker menahan memori sampai 1280 pengguna. **Antrean accept replika poem di s4 meluap: `ListenOverflows = ListenDrops = 773`** (s5 dan s6 = 0; penghitung sejak task dibuat ulang 09:14 UTC), konsisten dengan SYN yang dibuang dan galat 3,94% sampai 4,3% di Scalable pada tahap 640 dan 1280. Satu replika kewalahan, dua lainnya tidak; belum diselidiki mengapa s4. Antrean RabbitMQ semua 0.
+
 Hasil penembak: 504 masih **16 / 34 / 26** pada tahap 40 / 80 / 160, dan request lambat menumpuk tepat 1,0 sampai 1,1 detik (30 / 71 / 132 / 411 pada tahap 40 sampai 320). Jadi conntrack penuh gugur sebagai penyebab. Gejalanya tetap: SYN pertama ke VIP poem-service hilang lalu diulang di 1 detik dan 3 detik. Bukti sesudah run (hanya baca, CloudShell):
 
 | Pemeriksaan | Hasil |
