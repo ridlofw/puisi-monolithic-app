@@ -131,7 +131,8 @@ kode() {
   [ -d "$KODE_DIR/.git" ] || gagal "$KODE_DIR belum ada. Jalankan dulu: git clone -b <cabang> $REPO $KODE_DIR"
   local cab; cab="${CABANG:-$(git -C "$KODE_DIR" rev-parse --abbrev-ref HEAD)}"
   echo "cabang: $cab   commit di CloudShell: $(git -C "$KODE_DIR" log -1 --format='%h %s')"
-  di_semua "set -e; if [ -d $DIR/.git ]; then cd $DIR && git fetch -q --depth 1 origin $cab && git checkout -q -B $cab FETCH_HEAD; else git clone -q --depth 1 -b $cab $REPO $DIR.baru && cp -a $DIR.baru/. $DIR/ && rm -rf $DIR.baru; fi; chmod -R a+rwX $DIR; git config --global --add safe.directory $DIR; cd $DIR && echo \"commit: \$(git log -1 --format='%h %s')\"; \
+  # perintah SSM berjalan sebagai root tanpa HOME, padahal git config --global membutuhkannya (temuan Pison 29 Nov)
+  di_semua "set -e; export HOME=/root; if [ -d $DIR/.git ]; then cd $DIR && git fetch -q --depth 1 origin $cab && git checkout -q -B $cab FETCH_HEAD; else git clone -q --depth 1 -b $cab $REPO $DIR.baru && cp -a $DIR.baru/. $DIR/ && rm -rf $DIR.baru; fi; chmod -R a+rwX $DIR; git config --global --add safe.directory $DIR; cd $DIR && echo \"commit: \$(git log -1 --format='%h %s')\"; \
     printf '%s\n' '#!/bin/sh' 'cd $DIR && exec python3 scripts/stres_banding.py --cepat \"\$@\"' > /usr/local/bin/demo && chmod 755 /usr/local/bin/demo"
 }
 
