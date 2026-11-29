@@ -196,9 +196,12 @@ def ringkas(rek, pengguna, detik, mulai, cpu):
     for r in rek:
         status[str(r[2])] = status.get(str(r[2]), 0) + 1
     galat = sum(1 for r in rek if r[2] == 0 or r[2] >= 500)
+    # rps_sukses: hanya respons 1xx sampai 3xx yang selesai dalam jendela (bukan putus, 429, atau 5xx). 'rps' menghitung SEMUA respons
+    # selesai, termasuk 500 yang cepat; saat server ambruk angka itu naik padahal yang sukses turun (U3 29 Nov, Single 1280: 2.409 vs 379).
+    sukses = sum(1 for r in rek if 0 < r[2] < 400 and r[0] + r[3] / 1000.0 <= akhir)
     h = {
         'pengguna': pengguna, 'detik': detik, 'mulai': round(mulai, 3), 'request': n,
-        'rps': round(selesai / float(detik), 1),
+        'rps': round(selesai / float(detik), 1), 'rps_sukses': round(sukses / float(detik), 1),
         'p50_ms': round(persentil(dur, 0.50), 1), 'p95_ms': round(persentil(dur, 0.95), 1),
         'p99_ms': round(persentil(dur, 0.99), 1),
         'galat_persen': round(100.0 * galat / n, 2) if n else 100.0,
@@ -213,6 +216,17 @@ def ringkas(rek, pengguna, detik, mulai, cpu):
     return h
 
 
+def rps_ok(h):
+    """rps sukses sebuah tahap. Hasil lama (meta.json sebelum rps_sukses ada) dihitung dari 'status' (jumlah respons 1xx sampai 3xx
+    dibagi detik; sedikit berbeda karena memuat semua request, bukan hanya yang selesai dalam jendela); tanpa status, memakai rps."""
+    if 'rps_sukses' in h:
+        return h['rps_sukses']
+    st, detik = h.get('status'), h.get('detik')
+    if st and detik:
+        return round(sum(v for k, v in st.items() if k.isdigit() and 0 < int(k) < 400) / float(detik), 1)
+    return h['rps']
+
+
 def titik(tahap):
     sah = [h for h in tahap if not h['dibatasi_klien']]
     t = {'jenuh': None, 'hancur_slo': None, 'lulus_terakhir': None, 'hancur_total': None, 'puncak': None,
@@ -220,7 +234,7 @@ def titik(tahap):
     if not sah:
         return t
     for a, b in zip(sah, sah[1:]):
-        if b['rps'] < a['rps'] * 1.10:
+        if rps_ok(b) < rps_ok(a) * 1.10:
             t['jenuh'] = b['pengguna']
             break
     for h in sah:
@@ -232,8 +246,9 @@ def titik(tahap):
         if h['galat_persen'] > BATAS_TOTAL:
             t['hancur_total'] = h['pengguna']
             break
-    p = max(sah, key=lambda h: h['rps'])
+    p = max(sah, key=rps_ok)
     t['puncak'] = {k: p[k] for k in ('pengguna', 'rps', 'p50_ms', 'p95_ms', 'p99_ms', 'galat_persen')}
+    t['puncak']['rps_sukses'] = rps_ok(p)
     # penembak jenuh sebelum SLO patah: angka puncak dan lulus terakhir hanya batas bawah kemampuan server
     t['terpotong_klien'] = bool(t['tahap_dibatasi_klien']) and t['hancur_slo'] is None
     return t
@@ -247,16 +262,16 @@ def jam():
 
 def cetak_kepala_tahap(versi):
     print('\n--- %s ---' % versi.upper(), flush=True)
-    print('%8s %9s %8s %8s %8s %8s %7s %6s %5s  %s' % ('pengguna', 'rps', 'P50 ms', 'P95 ms', 'P99 ms', 'galat%', '429%',
-                                                       'CPU%', 'gw', 'SLO'), flush=True)
+    print('%8s %9s %9s %8s %8s %8s %8s %7s %6s %5s  %s' % ('pengguna', 'rps ok', 'rps semua', 'P50 ms', 'P95 ms', 'P99 ms',
+                                                           'galat%', '429%', 'CPU%', 'gw', 'SLO'), flush=True)
 
 
 def cetak_tahap(h):
     tanda = 'ok' if h['lulus_slo'] else 'LANGGAR'
     if h['dibatasi_klien']:
         tanda += ' (dibatasi klien)'
-    print('%8d %9.1f %8.1f %8.1f %8.1f %8.2f %7.2f %6s %5d  %s' % (
-        h['pengguna'], h['rps'], h['p50_ms'], h['p95_ms'], h['p99_ms'], h['galat_persen'], h['persen_429'],
+    print('%8d %9.1f %9.1f %8.1f %8.1f %8.1f %8.2f %7.2f %6s %5d  %s' % (
+        h['pengguna'], rps_ok(h), h['rps'], h['p50_ms'], h['p95_ms'], h['p99_ms'], h['galat_persen'], h['persen_429'],
         '-' if h['cpu_penembak'] is None else '%.0f' % h['cpu_penembak'], len(h['gateway']), tanda), flush=True)
 
 
@@ -290,7 +305,9 @@ def baris_banding(hasil, skenario):
         return r if r == '-' or not (bs or bc) else r + ' *'
 
     baris = [
-        ('rps puncak', tanda(ps.get('rps'), bs), tanda(pc.get('rps'), bc), rasio_aman(ps.get('rps'), pc.get('rps'))),
+        ('rps puncak (sukses)', tanda(ps.get('rps_sukses', ps.get('rps')), bs), tanda(pc.get('rps_sukses', pc.get('rps')), bc),
+         rasio_aman(ps.get('rps_sukses', ps.get('rps')), pc.get('rps_sukses', pc.get('rps')))),
+        ('rps semua respons di tahap itu (termasuk galat)', ps.get('rps'), pc.get('rps'), ''),
         ('P99 saat puncak (ms)', ps.get('p99_ms'), pc.get('p99_ms'), ''),
         ('pengguna terakhir lulus SLO', tanda(ts.get('lulus_terakhir'), bs), tanda(tc.get('lulus_terakhir'), bc),
          rasio_aman(ts.get('lulus_terakhir'), tc.get('lulus_terakhir'))),
@@ -647,10 +664,10 @@ def ringkasan_md(meta, hasil):
             if sk not in isi:
                 continue
             b += ['**%s**' % versi.capitalize(), '',
-                  '| Pengguna | rps | P50 ms | P95 ms | P99 ms | Galat | 429 | CPU penembak | SLO |', '|---|---|---|---|---|---|---|---|---|']
+                  '| Pengguna | rps sukses | rps semua | P50 ms | P95 ms | P99 ms | Galat | 429 | CPU penembak | SLO |', '|---|---|---|---|---|---|---|---|---|---|']
             for h in isi[sk]['tahap']:
-                b.append('| %d | %.1f | %.1f | %.1f | %.1f | %.2f %% | %.2f %% | %s | %s |' % (
-                    h['pengguna'], h['rps'], h['p50_ms'], h['p95_ms'], h['p99_ms'], h['galat_persen'], h['persen_429'],
+                b.append('| %d | %.1f | %.1f | %.1f | %.1f | %.1f | %.2f %% | %.2f %% | %s | %s |' % (
+                    h['pengguna'], rps_ok(h), h['rps'], h['p50_ms'], h['p95_ms'], h['p99_ms'], h['galat_persen'], h['persen_429'],
                     '-' if h['cpu_penembak'] is None else '%.0f %%' % h['cpu_penembak'],
                     ('ok' if h['lulus_slo'] else '**melanggar**') + (' (dibatasi klien)' if h['dibatasi_klien'] else '')))
             b.append('')
@@ -716,10 +733,13 @@ def laporan_html(meta, hasil):
         seri = [(v, d[sk]['tahap']) for v, d in hasil.items() if sk in d]
         if not seri:
             continue
+        for _, tahap in seri:
+            for h in tahap:
+                h.setdefault('rps_sukses', rps_ok(h))  # hasil lama
         baris = ''.join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
             l, '-' if a is None else a, '-' if b is None else b, r) for l, a, b, r in baris_banding(hasil, sk))
         isi.append('<h2>Skenario %s</h2><div class="t"><table><tr><th></th><th>Single</th><th>Scalable</th><th>Rasio</th></tr>%s</table></div>'
-                   '%s<div class="g">%s%s</div>' % (sk, baris, '<p>%s</p>' % BINTANG if ada_bintang(hasil, sk) else '', svg_garis('rps per jumlah pengguna', seri, 'rps', 'rps'),
+                   '%s<div class="g">%s%s</div>' % (sk, baris, '<p>%s</p>' % BINTANG if ada_bintang(hasil, sk) else '', svg_garis('rps sukses per jumlah pengguna', seri, 'rps_sukses', 'rps'),
                                                  svg_garis('P99 per jumlah pengguna', seri, 'p99_ms', 'ms', SLO_P99_MS)))
     md = ringkasan_md(meta, hasil)
     return '''<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
