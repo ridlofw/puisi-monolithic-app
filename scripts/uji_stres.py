@@ -28,14 +28,18 @@ SLO_GALAT = 0.01
 KATA = ['pinang', 'hujan', 'kota', 'padi', 'ladang', 'senja', 'laut', 'rindu', 'bulan', 'angin', 'jalan', 'tua']
 
 
-def satu_request(maks_id):
+def pilih_path(maks_id, ids=None):
+    # campuran asli, dipakai juga scripts/stres_banding.py skenario 3 (ids = id puisi yang benar-benar ada)
     r = random.random()
     if r < 0.5:
-        path = '/api/puisi?hal=%d' % random.randint(1, 5)
-    elif r < 0.75:
-        path = '/api/puisi/%d' % random.randint(1, maks_id)
-    else:
-        path = '/api/search?q=%s%s' % (random.choice(KATA), random.choice(['', '', str(random.randint(1, 999))]))
+        return '/api/puisi?hal=%d' % random.randint(1, 5)
+    if r < 0.75:
+        return '/api/puisi/%d' % (random.choice(ids) if ids else random.randint(1, maks_id))
+    return '/api/search?q=%s%s' % (random.choice(KATA), random.choice(['', '', str(random.randint(1, 999))]))
+
+
+def satu_request(maks_id):
+    path = pilih_path(maks_id)
     mulai = time.perf_counter()
     try:
         with urllib.request.urlopen(GATEWAY + path, timeout=10) as res:
