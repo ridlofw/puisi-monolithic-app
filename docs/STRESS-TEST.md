@@ -272,6 +272,24 @@ Yang sudah dipasang di Scalable (29 Nov 2026, 08:2x UTC): batas conntrack 131.07
 
 Dipantau saat run ulang: baris `table full` di `dmesg` (`9server.sh conntrack` mencetak jumlahnya), `ListenOverflows` dan `ListenDrops`, jumlah 504 per tahap, dan memori s4 sampai s6. Bila 504 di tahap 40 dan 80 tetap ada, penyebabnya bukan salah satu dari ketiganya.
 
+### 10c. U3 ulang (15.44 WIB, sesudah revisi 1) dan penyelidikan sisa 504
+
+Hasil penembak: 504 masih **16 / 34 / 26** pada tahap 40 / 80 / 160, dan request lambat menumpuk tepat 1,0 sampai 1,1 detik (30 / 71 / 132 / 411 pada tahap 40 sampai 320). Jadi conntrack penuh gugur sebagai penyebab. Gejalanya tetap: SYN pertama ke VIP poem-service hilang lalu diulang di 1 detik dan 3 detik. Bukti sesudah run (hanya baca, CloudShell):
+
+| Pemeriksaan | Hasil |
+|---|---|
+| `table full` di dmesg s4 sampai s6 | tetap 50 / 50 / 40, terakhir 07:46:48 sampai 07:46:51 UTC (U3 pertama); tidak ada yang baru selama U3 ulang. Batas 131.072 |
+| Antrean accept Apache | `ListenOverflows = ListenDrops = TCPReqQFullDrop = 0` di s4, s5, s6 |
+| Worker Apache habis | `AH00161` = 0 sejak 08:40 UTC (batas 40 tidak pernah penuh) |
+| 76 baris `upstream timed out` sejak 08:40 UTC | cocok dengan 16 + 34 + 26; **67 dari gateway s3**, 3 dari s1, 6 dari s2 (U3 pertama: 119 / 103 / 19). Timeout tidak merata antar gateway |
+| `TCPSynRetrans` di container gateway (sejak container berdiri) | s1 1.172, s2 214, s3 1.628; sama dengan `TCPTimeouts`; `AttemptFails` 0. Yang hilang adalah SYN pertama |
+| IPVS `conn_reuse_mode` | di jaringan `puisi_puisi` (tempat VIP 10.0.2.51) **sudah 0**, `expire_nodest_conn` 1 di s1, s2, s3 (kernel 6.18.62, Docker 25.0.18). Yang bernilai 1 hanya jaringan registry dan `ingress_sbox`, yang tidak dilewati jalur gateway ke poem. Dugaan "conn_reuse_mode membuang SYN" tidak berlaku untuk jalur ini |
+| Reproduksi sintetis dari gateway (`wget`, 40 koneksi paralel, `/sehat`, ±570 req/s) | s1 ke VIP: 5.705 request, 0 gagal, 0 request >= 900 ms, maks 250 ms; s3 ke VIP: 5.023 request, 0 lambat, `TCPSynRetrans` +0; s3 langsung ke task: 5.211 request, 0 lambat. **Tidak bisa direproduksi** dengan beban sintetis |
+
+Percobaan `docker service update --endpoint-mode dnsrr puisi_poem-service` (09:12 UTC) **tidak menghasilkan keadaan bersih** dan dikembalikan ke `vip`: DNS gateway tetap menyertakan VIP lama 10.0.2.51 di samping tiga IP task (.150, .151, .152) sehingga ±1/4 request masih lewat IPVS, sehingga hasil ukur akan tercampur dan berisiko 504 palsu bila entri basi itu hilang. Sesudah dikembalikan ke `vip`, `service inspect` menampilkan VIP baru 10.0.2.153 yang tidak terjangkau dari gateway, sementara gateway tetap memakai 10.0.2.51 yang terjangkau. Gateway di-rolling-restart (`--force`, 09:21 UTC) dan diverifikasi di s1, s2, s3: DNS = 10.0.2.51, 10 dari 10 request lewat gateway sukses. **Jangan membolak-balik `endpoint-mode` di Swarm yang sedang dipakai uji**; Docker 25.0.18 meninggalkan sisa. Bila dnsrr mau dicoba, lakukan dari awal dengan stack baru (`stack.yaml`: `endpoint_mode: dnsrr` di poem-service).
+
+**Status penyebab 504 (jujur):** dua penyebab terbukti dan sudah diperbaiki (memori/swap oleh 150 worker, tabel conntrack penuh). Sisa 504 connect 3 detik dan keterlambatan 1,0 detik di tahap 40 sampai 160 **belum terjelaskan**: SYN pertama ke VIP hilang, terkonsentrasi di satu gateway (s3), dan tidak bisa direproduksi dengan beban sintetis. Dicatat sebagai keterbatasan Scalable pada jalur VIP Swarm di bawah beban nyata.
+
 ## 11. Keterbatasan dan revisi
 
 Diisi dengan angka sesudah run. Yang sudah pasti benar saat ini:
