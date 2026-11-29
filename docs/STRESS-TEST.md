@@ -1,6 +1,6 @@
 # Stress Test: Single vs Scalable di AWS
 
-**Status: RANCANGAN (29 Nov 2026). Belum ada angka.** Semua angka di dokumen ini berasal dari uji yang sudah dijalankan dan disebut sumbernya.
+**Status: alat selesai dan diuji di laptop (29 Nov 2026); belum ada angka AWS.** Semua angka di dokumen ini berasal dari uji yang sudah dijalankan dan disebut sumbernya.
 Kolom hasil diisi sesudah run resmi, dari folder bukti, tidak dari ingatan.
 
 Rujukan: Bab 10.5 diktat (Stress Testing), target di [`SLO.md`](SLO.md), cara membaca grafik dan CloudWatch di
@@ -75,7 +75,7 @@ Satu run resmi = keempat skenario versi lengkap. Demo kelas = skenario 1 versi `
 | Kriteria lulus per tahap | P99 di bawah 500 ms **dan** galat di bawah 1 persen |
 | Uji dianggap sah bila | tahap yang dipakai untuk kesimpulan tidak dibatasi klien; image, data, dan tahap sama di kedua versi |
 | Keluaran | per versi: rps puncak, P50, P95, P99, galat, ketiga titik; lalu rasio Scalable dibanding Single |
-| Catatan | tanpa cache gateway, galeri tetap bisa dilayani cache Redis milik poem-service. Itu perilaku asli layanan (Redis bagian sistem), dan ditulis di analisis |
+| Catatan | tanpa cache gateway, galeri dan detail tetap dilayani cache Redis milik poem-service (TTL 60 detik, `services/puisi/public/index.php`, header `X-Cache-Layer: redis`). Jadi yang terukur adalah gateway, PHP poem-service, dan Redis; MySQL hanya saat cache kosong. Itu perilaku asli layanan, dan ditulis di analisis |
 
 ### Skenario 2: jalur pengolahan asinkron, Single Worker vs Scalable (10.5.1)
 
@@ -85,13 +85,13 @@ Satu run resmi = keempat skenario versi lengkap. Demo kelas = skenario 1 versi `
 | Cara (usulan) | **300 `POST /api/puisi` lewat ALB**, `Idempotency-Key` unik per request, satu akun uji yang login sekali (login dibatasi 10 per menit per IP). Ini jalur asli pengguna: poem-service, outbox relay, RabbitMQ, worker |
 | Alternatif yang ditolak | menerbitkan event langsung ke RabbitMQ (`scripts/kirim_event.py`): butuh API management yang memang tidak dibuka, dan event untuk puisi yang tidak ada di database ikut diproses `q.puisi-hasil` serta `q.pencarian-indeks` |
 | Yang dibandingkan | Single: 1 worker auto-tagging, 1 klasifikasi-genre. Scalable: 3 dan 3. `prefetch_count=1` di keduanya |
-| Metrik | waktu kirim 300 puisi; waktu sampai `q.auto-tagging` dan `q.klasifikasi-genre` kosong (contoh tiap 5 detik); throughput pesan per detik; isi semua DLQ sebelum dan sesudah; status 202 vs galat saat kirim. `q.analisis-emosi` dan `q.text-to-speech` dicatat sebagai info (TTS 1 worker di kedua versi) |
+| Metrik | waktu kirim 300 puisi; **detik sampai semua puisi punya hasil `auto-tagging` dan `klasifikasi-genre`**, dibaca penembak dari `GET /api/puisi/<id>` tiap sekitar 3 detik (cache detail dihapus consumer saat hasil masuk, jadi tidak basi); puisi per detik; P50 dan P99 waktu tunggu per puisi; status 202 vs galat saat kirim. Pendukung dari server: isi antrean dan DLQ tiap 5 detik (`9server.sh antrean`, `1server.sh antrean`). Emosi dan audio dicatat sebagai info (TTS 1 worker di kedua versi) |
 | Kriteria lulus | 300 dari 300 diterima (202), kedua antrean kosong, DLQ tidak bertambah, tidak ada puisi yang hilang (jumlah sebelum dan sesudah cocok) |
 | Akun uji | username `uji` + 8 heksa dan nama `Penguji Ketahanan`, supaya `9server.sh bersihkan` menghapusnya sesudah run |
 | Risiko | 300 job suara di server paling ketat (Single dengan swap; Scalable s7 sampai s9). Bila ada yang mati karena memori penuh, ditulis apa adanya |
 
-Contoh antrean dibaca lewat SSM di server (`rabbitmqctl list_queues name messages consumers`), ditulis ke berkas di server lalu diambil ringkasannya,
-karena keluaran SSM dipotong sekitar 24.000 karakter (temuan 28 Nov, `PANDUAN-DEPLOY-AWS.md` bagian 11a).
+Contoh antrean dibaca lewat SSM di server (`rabbitmqctl list_queues name messages`), satu baris ringkas per contoh,
+karena keluaran SSM dipotong sekitar 24.000 karakter (temuan 28 Nov, `PANDUAN-DEPLOY-AWS.md` bagian 11a). Skenario 2 dijalankan dari **satu** penembak saja.
 
 ### Skenario 3: konfigurasi produksi, cache dan throttling aktif (10.5.3)
 
@@ -164,8 +164,8 @@ Untuk satu layanan, ada jebakan: sebagian besar layanan aplikasi berjalan **mode
 | `9server.sh henti <layanan> <server>` | global (daftar di atas) | `kill -9` proses utama container itu di server tersebut lewat SSM (meniru crash) | detik sampai Swarm menyalakan task baru (self-healing); 2 replika lain tetap melayani |
 | `1server.sh henti <layanan> <detik>` | Single | `docker compose stop <layanan>`, tunggu, lalu `start` | Single tanpa cadangan: worker mati berarti antrean menumpuk lalu menyusul; poem-service mati berarti `/api/puisi` gagal |
 
-`kill -9` dipilih, bukan `docker kill`, karena Docker menganggap `docker kill` sebagai berhenti manual dan bisa tidak memicu `restart: unless-stopped`
-(perilaku ini **dicek dulu di laptop** sebelum dipakai). Semua perintah di bagian ini **belum diuji** dan ditandai begitu sampai dijalankan.
+`kill -9` pada proses container dipilih karena paling mirip crash sungguhan. Versi Single memakai `stop` dan `start` biasa, karena tujuannya hanya
+menunjukkan bahwa tanpa replika layanan itu berhenti total. Semua perintah di bagian ini **belum diuji di AWS** dan ditandai begitu sampai dijalankan.
 
 ## 7. Keamanan panel
 
@@ -197,16 +197,25 @@ ditarik Swarm. Grafana di Compose laptop memakai `admin/admin` ([`compose/observ
 **Rencana B (laptop):** Compose laptop membuka 15672 sampai 15674, 3000, 9090, 9093, 3100 di semua antarmuka jaringan, jadi bisa dijangkau dari Wi-Fi kampus
 bila firewall Windows mengizinkan. `compose.stres.yaml` akan mengikatnya ke `127.0.0.1`.
 
-## 8. Yang dibangun (sesudah rancangan disetujui)
+## 8. Yang dibangun
 
-Ringkas; rinciannya mengikuti file tugas bagian 6.
-- Image gateway mode uji `v4-gw-stres` dan perintah `9server.sh mode uji|produksi`, `1server.sh mode uji|produksi` (tercatat di `meta.json`).
-- ALB untuk Single dan aturan Security Group untuk penembak (subcommand `1server.sh alb`). Berkas `alb-dns` Single sudah dipakai untuk asal CloudFront, jadi ALB Single memakai nama berkas lain.
-- `deploy/aws/penembak.sh luncurkan|tunggu|kode|hapus` (akun Pison, tanpa kredensial di penembak, chrony aktif).
-- `scripts/stres_banding.py` (standard library, memakai ulang logika `uji_stres.py`), `--cepat`, `--skenario`, `--proses`, `--mulai-pada`, `gabung`.
-- `9server.sh henti` dan `1server.sh henti` (bagian 6).
-- Folder bukti per jalan `bukti-stres/<waktu>/`: `meta.json`, `hasil-*.json`, `request-*.csv`, memori dan `vmstat`, CPU penembak, `distribusi-upstream.json`,
-  `ringkasan.md`, `laporan.html` mandiri dengan grafik SVG, tangkapan CloudWatch tanpa nomor akun. Satu folder run resmi di-commit.
+Langkah CloudShell untuk Pison dan Ridlo: [`PANDUAN-STRESS-TEST-AWS.md`](PANDUAN-STRESS-TEST-AWS.md).
+
+| Bagian | Berkas | Diuji |
+|---|---|---|
+| Image gateway mode uji (`MODE_GATEWAY=uji`, tag `v4-gw-stres` atau `single-stres`) | [`deploy/swarm/gateway/mode-uji.sh`](../deploy/swarm/gateway/mode-uji.sh), [`Dockerfile.gateway`](../deploy/swarm/Dockerfile.gateway) | laptop: konfigurasi uji berubah sesuai rancangan; **image produksi identik** dengan sebelum perubahan (checksum isi `/etc/nginx` dan halaman sama) |
+| `mode uji\|produksi`, `henti`, `catat`, `antrean`, `meta`, `pantau1menit`, `kredit` | [`9server.sh`](../deploy/aws/9server.sh), [`1server.sh`](../deploy/aws/1server.sh) | sintaks dan kutipan perintah jarak jauh di laptop; `antrean` dijalankan terhadap RabbitMQ laptop. **Belum di AWS** |
+| ALB untuk Single | [`alb.sh`](../deploy/aws/alb.sh) dengan `VERSI=single` (lewat `1server.sh alb`) | **belum di AWS**. Security Group ALB Single membuka port 80 untuk internet, sama seperti ALB Scalable, karena IP publik penembak berganti tiap peluncuran |
+| Penembak | [`deploy/aws/penembak.sh`](../deploy/aws/penembak.sh) | sintaks; **belum di AWS** |
+| Alat uji | [`scripts/stres_banding.py`](../scripts/stres_banding.py) (memakai `pilih_path` dan `persentil` dari `uji_stres.py`) | laptop terhadap dua gateway mode uji: skenario 1 sampai 4, `--cepat` 59 sampai 61 detik (tiga kali), dua penembak serentak plus `gabung` (selisih mulai 8 ms), Python 3.9 Linux di container |
+
+Folder bukti per jalan `bukti-stres/<waktu>-<penembak>/`: `meta.json` (alamat ALB disamarkan), `hasil-<versi>.json`, `request-<versi>.csv.gz` (per request:
+waktu, jenis, status, ms, replika, gateway), `distribusi-upstream.json` (dari header `X-Upstream`), `ringkasan.md`, `laporan.html` mandiri dengan grafik SVG.
+Ditambah dari CloudShell: `meta-single.txt`, `meta-scalable.txt`, `memori-uji.txt`, `vmstat-uji.txt`, dan tangkapan CloudWatch tanpa nomor akun.
+`bukti-stres/` ada di `.gitignore`; satu folder run resmi di-commit dengan `git add -f`.
+
+Bila penembak jenuh sebelum SLO patah, rps puncak, pengguna terakhir lulus SLO, dan rasionya diberi tanda `*` (batas bawah, bukan kemampuan server).
+Aturan ini ditambahkan setelah uji laptop menghasilkan rasio 16x yang semata-mata disebabkan penembak jenuh.
 
 ## 9. Urutan run resmi per versi
 
