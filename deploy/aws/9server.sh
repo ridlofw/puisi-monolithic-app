@@ -759,11 +759,21 @@ henti() {
   esac
 }
 
-# catat <detik>: memori semua server berulang (sekitar tiap 30 detik) dengan jam UTC, untuk disandingkan dengan tahap stress test.
-#   bash 9server.sh catat 900 | tee ~/puisi9/memori-uji.txt
+# catat <detik>: memori semua server dan CPU container gateway (s1 sampai s3) serta poem-service (s4 sampai s6) berulang (sekitar tiap 30 detik)
+# dengan jam UTC. CPU per container adalah bukti pembagian beban antar-replika: di Swarm poem-service dijangkau lewat VIP, jadi header X-Upstream
+# di penembak hanya menunjukkan satu alamat.   bash 9server.sh catat 900 | tee ~/puisi9/memori-uji.txt
 catat() {
-  local akhir=$(( $(date +%s) + ${1:-300} ))
-  while [ "$(date +%s)" -lt "$akhir" ]; do echo "== $(date -u +%T) UTC ($(date +%s))"; memori; sleep "${SELANG:-15}"; done
+  local akhir=$(( $(date +%s) + ${1:-300} )) i d
+  while [ "$(date +%s)" -lt "$akhir" ]; do
+    echo "== $(date -u +%T) UTC ($(date +%s))"; memori
+    d="$(mktemp -d)"
+    for i in 1 2 3 4 5 6; do
+      ( SSM_TUNGGU=25 ssm "$i" "docker stats --no-stream --format '{{.Name}} CPU {{.CPUPerc}}' | grep -E 'puisi_(gateway|poem-service)\.' | sed 's/\.[a-z0-9]*\.[a-z0-9]* / /'" > "$d/$i" 2>&1 ) &
+    done
+    wait
+    for i in 1 2 3 4 5 6; do printf 's%s: %s\n' "$i" "$(tr '\n' ' ' < "$d/$i")"; done
+    rm -rf "$d"; sleep "${SELANG:-10}"
+  done
 }
 
 # antrean <detik>: isi antrean RabbitMQ tiap sekitar 5 detik (skenario 2). Dicatat di server 1 dalam satu perintah SSM, satu baris per contoh.
