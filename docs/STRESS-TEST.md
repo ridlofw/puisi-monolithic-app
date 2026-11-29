@@ -1,0 +1,238 @@
+# Stress Test: Single vs Scalable di AWS
+
+**Status: RANCANGAN (29 Nov 2026). Belum ada angka.** Semua angka di dokumen ini berasal dari uji yang sudah dijalankan dan disebut sumbernya.
+Kolom hasil diisi sesudah run resmi, dari folder bukti, tidak dari ingatan.
+
+Rujukan: Bab 10.5 diktat (Stress Testing), target di [`SLO.md`](SLO.md), cara membaca grafik dan CloudWatch di
+[`PANDUAN-CLOUDWATCH-DAN-STRESS-TEST.md`](PANDUAN-CLOUDWATCH-DAN-STRESS-TEST.md).
+
+## 1. Tujuan
+
+1. Menyebut angka **Single** (1 server, setiap komponen satu, worker 1) dan **Scalable** (9 server) untuk jalur baca dan jalur pengolahan.
+2. Menemukan tiga titik (bagian 3) di kedua versi, lalu menjelaskan penyebabnya (bottleneck) dengan angka server.
+3. Membuktikan perilaku konfigurasi produksi di bawah beban: cache, throttling 429, tanpa 5xx (10.5.3).
+4. Membuktikan Scalable tetap melayani saat satu layanan atau satu server mati **sambil dibebani** (10.5.4).
+
+## 2. Topologi dan konfigurasi
+
+```
+akun Pison (us-east-1)                                 akun Ridlo (us-east-1)
+  penembak t3.small (1, bisa sampai 3)                    ALB Scalable --> gateway s1..s3 --> layanan s1..s9
+     |-- HTTP --> ALB Single --> server Single
+     '-- HTTP (antar akun, satu region) ------------------> ALB Scalable
+```
+
+| | Single | Scalable |
+|---|---|---|
+| Server | 1 `t3.small` (2 vCPU, 1909 MB RAM, swap 4 GiB) | 9 `t3.small` (swap 3 GiB tiap server) |
+| Cara jalan | Docker Compose ([`deploy/aws/1server/compose.yaml`](../deploy/aws/1server/compose.yaml)) | Docker Swarm ([`deploy/swarm/stack.yaml`](../deploy/swarm/stack.yaml) + override) |
+| Gateway | 1 | 3 (mode global di s1 sampai s3) |
+| poem-service | 1 | 3 (s4 sampai s6) |
+| Worker auto-tagging, klasifikasi-genre | 1 dan 1 (**Single Worker**) | 3 dan 3 (mode global) |
+| Redis | 1, tanpa Sentinel | 3 node + 3 Sentinel |
+| Database puisi | 1 MySQL | klaster MySQL 3 node + 2 router |
+| Jalur masuk saat uji | **ALB** (baru, bagian 8) | ALB yang sudah ada ([`deploy/aws/alb.sh`](../deploy/aws/alb.sh)) |
+| Kredit CPU | `unlimited` | `unlimited` |
+
+Aturan yang sama untuk kedua versi:
+- Ditembak lewat **ALB masing-masing**, bukan CloudFront (cache edge dan jarak ikut terukur bila lewat CloudFront).
+- Penembak di region yang sama. Satu penembak `t3.small`, `--proses 2`. Penembak tambahan (sampai 3) hanya bila Scalable belum patah saat penembak jenuh.
+- Image gateway yang sama di kedua versi untuk setiap skenario: **mode uji** (`v4-gw-stres`) atau **produksi** (`v4-gw`). Tag yang dipakai tercatat di `meta.json`.
+- Data awal sama: jumlah puisi di galeri sama sebelum skenario 1 dan 3 (lihat urutan di bagian 9).
+
+**Mode uji** (image gateway terpisah, konfigurasi produksi tidak berubah): `proxy_cache` dimatikan di rute puisi dan pencarian, dan batas `limit_req`
+dinaikkan, supaya yang terukur adalah layanan, bukan cache nginx atau batas per IP. Alasannya di bagian 3 file tugas: uji 23 Nov hampir seluruhnya HIT cache
+gateway (5 halaman galeri, cache 10 detik), dan satu penembak berbagi satu batas per IP. Tidak ada header bypass cache di image produksi.
+
+## 3. Definisi yang diukur
+
+Cara membaca ketiganya dari tabel per tahap ada di
+[`PANDUAN-CLOUDWATCH-DAN-STRESS-TEST.md` bagian 4.2](PANDUAN-CLOUDWATCH-DAN-STRESS-TEST.md#42-tiga-titik-yang-dicari). Batas angkanya di sini:
+
+| Titik | Definisi yang bisa diukur | Dibaca dari |
+|---|---|---|
+| **Titik jenuh** | tahap pertama yang `rps`-nya naik kurang dari 10 persen dibanding tahap sebelumnya, padahal pengguna ditambah | kolom rps per tahap |
+| **Titik hancur SLO** | tahap pertama dengan **P99 di atas 500 ms** atau **galat di atas 1 persen**. Dilaporkan sebagai "di antara tahap N dan tahap sebelumnya" | kolom P99 dan galat |
+| **Titik hancur total** (di panduan disebut "titik rusak") | tahap pertama dengan 5xx atau habis waktu di atas 5 persen, **atau** ada layanan yang restart, mati karena memori penuh, atau target ALB tidak sehat | kolom 5xx dan habis waktu, `hitung`/`cek`, `HealthyHostCount` ALB |
+
+- **Galat** = jawaban 5xx + habis waktu (batas 10 detik per request) + koneksi putus. **429 bukan galat** (sistem sengaja menolak); dilaporkan di kolom sendiri.
+- **Tahap tidak sah (dibatasi klien):** CPU penembak di atas sekitar 70 persen (dibaca dari `/proc/stat`). Tahap itu ditandai dan **tidak dipakai** untuk menyimpulkan titik mana pun.
+- **Rasio** = angka Scalable dibagi angka Single, untuk rps puncak dan untuk jumlah pengguna terakhir yang masih memenuhi SLO.
+
+## 4. Skenario
+
+Satu run resmi = keempat skenario versi lengkap. Demo kelas = skenario 1 versi `--cepat` (3 tahap x 8 detik per versi, di bawah 2 menit).
+
+### Skenario 1: jalur baca, Single vs Scalable (inti, live di kelas)
+
+| Butir | Isi |
+|---|---|
+| Gateway | mode uji (`v4-gw-stres`) |
+| Campuran | 50 persen galeri `GET /api/puisi?hal=1..5`, 50 persen detail `GET /api/puisi/<id acak>`. Tanpa pencarian (dipisah ke skenario 3) |
+| Tahap pengguna | 10, 40, 80, 160, 320, 480, 640, berhenti lebih awal bila titik hancur total tercapai atau penembak jenuh |
+| Durasi | 20 detik per tahap + 5 detik jeda, sekitar 3 menit per versi; kedua versi berurutan supaya terlihat di grafik ALB per 1 menit |
+| Metrik per tahap | rps, P50, P95, P99, persen galat, persen 429, CPU penembak, distribusi request per replika (`up=` di log gateway), memori server (`memori` tiap 20 detik dari CloudShell), Single juga `vmstat 1` (`si`, `so`, `wa`) |
+| Kriteria lulus per tahap | P99 di bawah 500 ms **dan** galat di bawah 1 persen |
+| Uji dianggap sah bila | tahap yang dipakai untuk kesimpulan tidak dibatasi klien; image, data, dan tahap sama di kedua versi |
+| Keluaran | per versi: rps puncak, P50, P95, P99, galat, ketiga titik; lalu rasio Scalable dibanding Single |
+| Catatan | tanpa cache gateway, galeri tetap bisa dilayani cache Redis milik poem-service. Itu perilaku asli layanan (Redis bagian sistem), dan ditulis di analisis |
+
+### Skenario 2: jalur pengolahan asinkron, Single Worker vs Scalable (10.5.1)
+
+| Butir | Isi |
+|---|---|
+| Gateway | mode uji (batas kirim puisi dilonggarkan) |
+| Cara (usulan) | **300 `POST /api/puisi` lewat ALB**, `Idempotency-Key` unik per request, satu akun uji yang login sekali (login dibatasi 10 per menit per IP). Ini jalur asli pengguna: poem-service, outbox relay, RabbitMQ, worker |
+| Alternatif yang ditolak | menerbitkan event langsung ke RabbitMQ (`scripts/kirim_event.py`): butuh API management yang memang tidak dibuka, dan event untuk puisi yang tidak ada di database ikut diproses `q.puisi-hasil` serta `q.pencarian-indeks` |
+| Yang dibandingkan | Single: 1 worker auto-tagging, 1 klasifikasi-genre. Scalable: 3 dan 3. `prefetch_count=1` di keduanya |
+| Metrik | waktu kirim 300 puisi; waktu sampai `q.auto-tagging` dan `q.klasifikasi-genre` kosong (contoh tiap 5 detik); throughput pesan per detik; isi semua DLQ sebelum dan sesudah; status 202 vs galat saat kirim. `q.analisis-emosi` dan `q.text-to-speech` dicatat sebagai info (TTS 1 worker di kedua versi) |
+| Kriteria lulus | 300 dari 300 diterima (202), kedua antrean kosong, DLQ tidak bertambah, tidak ada puisi yang hilang (jumlah sebelum dan sesudah cocok) |
+| Akun uji | username `uji` + 8 heksa dan nama `Penguji Ketahanan`, supaya `9server.sh bersihkan` menghapusnya sesudah run |
+| Risiko | 300 job suara di server paling ketat (Single dengan swap; Scalable s7 sampai s9). Bila ada yang mati karena memori penuh, ditulis apa adanya |
+
+Contoh antrean dibaca lewat SSM di server (`rabbitmqctl list_queues name messages consumers`), ditulis ke berkas di server lalu diambil ringkasannya,
+karena keluaran SSM dipotong sekitar 24.000 karakter (temuan 28 Nov, `PANDUAN-DEPLOY-AWS.md` bagian 11a).
+
+### Skenario 3: konfigurasi produksi, cache dan throttling aktif (10.5.3)
+
+| Butir | Isi |
+|---|---|
+| Gateway | **produksi** (`v4-gw`), di kedua versi |
+| Campuran | campuran asli `scripts/uji_stres.py`: 50 persen galeri, 25 persen detail, 25 persen pencarian kata acak |
+| Tahap | 10, 40, 160, 320, 20 detik per tahap |
+| Metrik | sama dengan skenario 1, ditambah persen 429, contoh isi 429 (harus JSON), dan `cache=` di log gateway (rasio HIT) |
+| Kriteria lulus | **0 persen 5xx**; setiap 429 berbentuk JSON dengan `Retry-After`; sistem melambat, tidak rusak |
+| Catatan jujur | semua pengguna virtual satu penembak = satu IP, jadi 429 di sini mengukur batas per IP, bukan trafik nyata. Scalable punya 3 gateway (ALB membagi rata), jadi batas totalnya sekitar 3 kali Single |
+
+### Skenario 4: Scalable sambil ada yang mati (10.5.4)
+
+Beban **tetap**, bukan bertahap, karena satu siklus mati sampai pulih sekitar 2 sampai 5 menit (bagian 5). Penembak menjalankan
+`--skenario 4 --pengguna N --detik 600`, dengan N sekitar 60 persen dari tahap terakhir Scalable yang masih memenuhi SLO di skenario 1. Hasilnya deret per 5 detik
+(rps, P99, galat). Ridlo memicu kejadian dari CloudShell akunnya. Kedua garis waktu disatukan lewat **jam UTC** (epoch) yang dicetak keduanya.
+
+| # | Kejadian | Perintah (akun Ridlo) | Diharapkan | Status cara |
+|---|---|---|---|---|
+| 4a | master Redis mati (layanan) | `bash ~/9server.sh ujiredis` | Sentinel memilih master baru dalam detik; galat sekitar 0. Di mode uji GET benar-benar sampai ke Redis, jadi kali ini probe-nya bermakna (28 Nov tertolong cache gateway) | **terbukti** 28 Nov tanpa beban: 9 detik |
+| 4b | satu server mati | `PANTAU=420 bash ~/9server.sh matikan <no>` | lihat tabel bagian 5 | **terbukti** 28 Nov dengan beban ringan |
+| 4c | satu layanan mati | `bash ~/9server.sh henti <layanan> [server] [detik]` (baru, bagian 6) | layanan replika lain mengambil alih; Swarm menyalakan task baru | **belum ada, belum diuji** |
+
+- Server untuk 4b dipilih **menurut peran saat run**, bukan nomor tetap, karena penempatan berubah tiap run (28 Nov PRIMARY poem-db pindah 1, 3, lalu 2; master Redis pindah redis-3 ke redis-1).
+  Usulan: (1) satu server gateway (s1, s2, atau s3, bukan yang memegang master Redis), (2) server yang memegang PRIMARY poem-db menurut `bash ~/9server.sh klaster`.
+- `matikan` menjalankan pemantau sendiri dan `uji_e2e.py` (sekitar 120 puisi uji per siklus). Sesudahnya `bash ~/9server.sh bersihkan`, lalu `YA=1`.
+- Opsional, hanya bila waktu cukup: **Single mati** sebagai pembanding (bagian 5, baris terakhir).
+
+## 5. Apa yang terjadi bila server mati
+
+Sumber: [`bukti-aws/log-cloudshell/deploy-9server-sentinel-28nov.txt`](bukti-aws/log-cloudshell/deploy-9server-sentinel-28nov.txt) baris 460 sampai 528,
+[`PANDUAN-DEPLOY-AWS.md` bagian 8 dan 11a](PANDUAN-DEPLOY-AWS.md#8-uji-ketahanan-opsional-matikan-satu-server), [`LAPORAN-EKSPERIMEN-AWS.md`](LAPORAN-EKSPERIMEN-AWS.md) bagian 7.
+Uji 28 Nov 14:14 sampai 15:47 UTC, `9server.sh matikan semua`, 43 layanan, commit `c8958af`.
+
+Batas data ini, berlaku untuk **semua baris**:
+- **Bukan di bawah stres.** Beban saat itu hanya 1 `GET /api/puisi` per detik + 1 kirim puisi tiap 5 detik. Perilaku di bawah beban stres **belum diuji**; itu tujuan skenario 4.
+- **Bukti terkuat adalah probe tulis** (1.076 tulis berkunci, 0 gagal). Probe GET lemah karena `GET /api/puisi` dilayani cache gateway 10 detik.
+- **Isi server berlaku saat uji 28 Nov.** PRIMARY dan master Redis berpindah selama uji; run berikutnya bisa berbeda.
+- "Pulih sesudah Start" dihitung dari jam di log (Start sampai `44 layanan penuh`). Pemeriksaan tiap 15 detik, jadi ketelitiannya sekitar 15 detik.
+
+| Server | Isinya saat uji 28 Nov | Akibat saat mati | e2e saat mati | Pulih sesudah Start | Probe 10 menit | Belum diuji |
+|---|---|---|---|---|---|---|
+| s1 | Leader Swarm, registry, gateway, RabbitMQ-1, OpenSearch-1, redis-1, sentinel-1 | 6 GET gagal (5 x 502, 1 habis waktu) dalam 20 detik pertama, sampai ALB menandai gateway tidak sehat | 10/10 | 130 detik | GET 590 gagal 6; tulis 118 gagal 0 (2 dikirim ulang) | di bawah stres |
+| s2 | gateway, RabbitMQ-2, OpenSearch-2, redis-2, sentinel-2, search-service | 7 GET gagal (jenis tidak tercatat di ringkasan) | 10/10 | 90 detik | GET 591 gagal 7; tulis 119 gagal 0 (1) | kesehatan klaster OpenSearch saat mati tidak dicatat; di bawah stres |
+| s3 | gateway, RabbitMQ-3, OpenSearch-3, **master Redis (redis-3)**, sentinel-3 | master Redis pindah ke redis-1; puisi baru terlambat masuk pencarian (terindeks sesudah s3 hidup) | 9/10 | 107 detik | GET 594 gagal 6; tulis 119 gagal 0 (1) | di bawah stres |
+| s4 | **PRIMARY poem-db (poem-db-1)**, router-1, poem-service, genre | PRIMARY pindah ke poem-db-3 | 10/10 | 35 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| s5 | poem-db-2, router-2, poem-service, genre | tidak terlihat | 10/10 | 35 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| s6 | **PRIMARY poem-db (poem-db-3)**, poem-service, genre | PRIMARY pindah ke poem-db-2 | 10/10 | 36 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| s7 | **SeaweedFS (audio)**, **PRIMARY auth-db dan tts-db** | PRIMARY auth pindah ke auth-db-3, tts ke tts-db-2; login tetap jalan; **audio tidak dibuat** sampai s7 hidup, lalu menyusul | 9/10 | 72 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| s8 | **PRIMARY tts-db (tts-db-2)**, auth-db-2 | PRIMARY tts pindah ke tts-db-1 | 10/10 | 53 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| s9 | **PRIMARY auth-db (auth-db-3)**, tts-db-3 | PRIMARY auth pindah ke auth-db-1 | 10/10 | 35 detik | GET 600 gagal 0; tulis 120 gagal 0 | di bawah stres |
+| **Single** | semuanya | **belum pernah diuji.** Perkiraan dari kode: semua request gagal (ALB 502 atau 503) sampai server hidup lagi. Sesudah Start, Docker menyala sendiri (`systemctl enable --now docker` di user-data `1server.sh`) dan container memakai `restart: unless-stopped`, jadi diperkirakan kembali sendiri; lamanya tidak diketahui (swap, OpenSearch lambat start) | belum | belum | belum | semuanya |
+
+Catatan Single: alamat DNS publik server berganti sesudah Stop dan Start, padahal asal `/api` CloudFront Single adalah alamat itu (`1server.sh buka` menulisnya ke `alb-dns`).
+Lewat ALB (target per instance) jalur uji tetap jalan; lewat CloudFront tidak, sampai asalnya diperbarui.
+
+Belum diuji sama sekali (dari `LAPORAN-EKSPERIMEN-AWS.md` bagian 7): dua server mati bersamaan, satu zona mati (s1, s4, s7), mati total lalu hidup,
+`docker kill` gateway, rolling update `start-first`.
+
+## 6. Mematikan satu layanan (perintah baru, belum diuji)
+
+Yang sudah ada dan terbukti: `9server.sh ujiredis` (scale master Redis ke 0 lalu 1) dan `9server.sh matikan <no>` (Stop server).
+Untuk satu layanan, ada jebakan: sebagian besar layanan aplikasi berjalan **mode global** (`gateway`, `poem-service`, `poem-relay`, `poem-consumer`,
+`auto-tagging`, `klasifikasi-genre`, `analisis-emosi`, `auth-service`), dan `docker service scale` menolak layanan global. Rancangan:
+
+| Perintah usulan | Jenis layanan | Cara | Yang diamati |
+|---|---|---|---|
+| `9server.sh henti <layanan> <detik>` | replika (`redis-N`, `rabbitmq-N`, `search-service`, `search-consumer`, `text-to-speech`, `seaweedfs`) | `docker service scale puisi_<layanan>=0`, tunggu, lalu kembali ke jumlah semula | apakah replika lain atau failover mengambil alih |
+| `9server.sh henti <layanan> <server>` | global (daftar di atas) | `kill -9` proses utama container itu di server tersebut lewat SSM (meniru crash) | detik sampai Swarm menyalakan task baru (self-healing); 2 replika lain tetap melayani |
+| `1server.sh henti <layanan> <detik>` | Single | `docker compose stop <layanan>`, tunggu, lalu `start` | Single tanpa cadangan: worker mati berarti antrean menumpuk lalu menyusul; poem-service mati berarti `/api/puisi` gagal |
+
+`kill -9` dipilih, bukan `docker kill`, karena Docker menganggap `docker kill` sebagai berhenti manual dan bisa tidak memicu `restart: unless-stopped`
+(perilaku ini **dicek dulu di laptop** sebelum dipakai). Semua perintah di bagian ini **belum diuji** dan ditandai begitu sampai dijalankan.
+
+## 7. Keamanan panel
+
+Dicek dari kode di branch ini (29 Nov 2026):
+
+| Panel | Di AWS | Bukti di kode |
+|---|---|---|
+| RabbitMQ management (15672) | **tidak dibuka ke luar** di kedua versi. Image `rabbitmq:4-management` tetap menjalankan panel di dalam jaringan internal | [`stack.yaml`](../deploy/swarm/stack.yaml) baris 255; tidak ada `ports` untuk rabbitmq di `stack.yaml` maupun [`1server/compose.yaml`](../deploy/aws/1server/compose.yaml) |
+| Grafana, Prometheus, Loki | **tidak dipasang sama sekali** (bukan sekadar ditutup); pemantauan memakai CloudWatch | `stack.yaml` baris 69; `1server/compose.yaml` baris 15 |
+| Gateway | satu-satunya port yang dibuka: 80 | `stack.yaml` baris 230 sampai 234; `1server/compose.yaml` baris 57 |
+| Registry Swarm (5000) | dibuka mode ingress **tanpa autentikasi**, tetapi Security Group hanya mengizinkan antar-server dan port 80 dari ALB | [`stack.registry.yaml`](../deploy/swarm/stack.registry.yaml) baris 16 sampai 20; [`9server.sh`](../deploy/aws/9server.sh) baris 120; [`alb.sh`](../deploy/aws/alb.sh) baris 28 sampai 29 |
+| Security Group Single | port 80 hanya dari prefix list CloudFront | [`1server.sh`](../deploy/aws/1server.sh) fungsi `buka` |
+| `/stub_status` nginx | dibatasi alamat privat (`allow 10.0.0.0/8` dan seterusnya, `deny all`) | [`gateway/rute/status.conf`](../gateway/rute/status.conf) |
+
+Pemeriksaan yang bisa dijalankan siapa pun saat lab menyala (harus `403`, bukan `200`):
+`curl -s -o /dev/null -w '%{http_code}\n' http://<alamat-alb>/stub_status`. Dari laptop, `http://<ip-publik-server>:15672` dan `:5000` harus habis waktu.
+
+**Cara melihat isi panel dengan aman (terbukti):** lewat SSM dari CloudShell, tanpa membuka port:
+`bash ~/9server.sh jalankan 1 'docker exec $(docker ps -qf name=puisi_rabbitmq-1) rabbitmqctl list_queues name messages consumers'`,
+`bash ~/9server.sh kuorum`, `redis`, `memori`, `cek`.
+
+**SSM port forwarding ke panel web: belum diuji dan tidak dipakai untuk presentasi.** Penghalangnya: laptop Ridlo belum punya AWS CLI dan plugin Session Manager;
+port yang diteruskan di dalam CloudShell tidak bisa dibuka dengan browser; dan di Swarm port 15672 ada di jaringan overlay, bukan di port server, jadi meneruskan
+ke port 15672 server tidak sampai ke panel tanpa container perantara tambahan.
+
+**Risiko bila panel dibuka ke internet:** RabbitMQ memakai sandi bawaan `puisi:puisi` (`stack.yaml` baris 90): siapa pun bisa membaca, menghapus, atau
+menerbitkan pesan palsu (misalnya hasil analisis palsu) dan menghapus antrean. Registry tanpa autentikasi: orang luar bisa mendorong image palsu yang lalu
+ditarik Swarm. Grafana di Compose laptop memakai `admin/admin` ([`compose/observability.yaml`](../compose/observability.yaml) baris 43 sampai 44).
+**Rencana B (laptop):** Compose laptop membuka 15672 sampai 15674, 3000, 9090, 9093, 3100 di semua antarmuka jaringan, jadi bisa dijangkau dari Wi-Fi kampus
+bila firewall Windows mengizinkan. `compose.stres.yaml` akan mengikatnya ke `127.0.0.1`.
+
+## 8. Yang dibangun (sesudah rancangan disetujui)
+
+Ringkas; rinciannya mengikuti file tugas bagian 6.
+- Image gateway mode uji `v4-gw-stres` dan perintah `9server.sh mode uji|produksi`, `1server.sh mode uji|produksi` (tercatat di `meta.json`).
+- ALB untuk Single dan aturan Security Group untuk penembak (subcommand `1server.sh alb`). Berkas `alb-dns` Single sudah dipakai untuk asal CloudFront, jadi ALB Single memakai nama berkas lain.
+- `deploy/aws/penembak.sh luncurkan|tunggu|kode|hapus` (akun Pison, tanpa kredensial di penembak, chrony aktif).
+- `scripts/stres_banding.py` (standard library, memakai ulang logika `uji_stres.py`), `--cepat`, `--skenario`, `--proses`, `--mulai-pada`, `gabung`.
+- `9server.sh henti` dan `1server.sh henti` (bagian 6).
+- Folder bukti per jalan `bukti-stres/<waktu>/`: `meta.json`, `hasil-*.json`, `request-*.csv`, memori dan `vmstat`, CPU penembak, `distribusi-upstream.json`,
+  `ringkasan.md`, `laporan.html` mandiri dengan grafik SVG, tangkapan CloudWatch tanpa nomor akun. Satu folder run resmi di-commit.
+
+## 9. Urutan run resmi per versi
+
+| Urutan | Skenario | Alasan urutan |
+|---|---|---|
+| 1 | skenario 2 (300 puisi) | sekaligus mengisi galeri dengan data yang sama di kedua versi |
+| 2 | tunggu semua antrean kosong, termasuk suara | sisa pengolahan tidak boleh ikut terukur di skenario berikutnya; lamanya dicatat |
+| 3 | skenario 1 (mode uji) | inti |
+| 4 | ganti ke produksi, skenario 3 | |
+| 5 | Scalable saja: skenario 4 (mode uji) | butuh angka skenario 1 untuk memilih N |
+| 6 | `bersihkan` | data uji hilang dari galeri |
+
+## 10. Hasil
+
+Diisi sesudah run resmi.
+
+## 11. Keterbatasan dan revisi
+
+Diisi dengan angka sesudah run. Yang sudah pasti benar saat ini:
+- Penembak hanya `t3.small`; jumlah penembak dan tahap yang dibatasi klien ditulis di sini.
+- Penembak punya sedikit IP, jadi throttling per IP di skenario 3 tidak mewakili trafik nyata.
+- `t3.small` burstable dengan kredit `unlimited`: CPU tidak diperlambat, kelebihannya ditagih (`CPUSurplusCreditsCharged` dicatat).
+- Single memakai swap (RAM tersedia 286 dari 1909 MB sesudah e2e, `PANDUAN-DEPLOY-AWS-1-SERVER.md`). Porsi perlambatan dari memori dan dari CPU ditulis dari `vmstat` dan `EBSReadBytes`.
+- Scalable adalah 9 server tetap: tidak ada autoscaling (10.5.4), dan sandbox menghentikan instance ke-10.
+- CloudWatch bawaan per 5 menit dan tanpa memori; apakah detailed monitoring 1 menit diizinkan sandbox ditulis di sini.
+- Sesi lab sekitar 3 jam lalu semuanya dihapus, jadi setiap uji dijalankan di deploy baru.
+- Uji server mati 28 Nov dengan beban ringan, bukan beban stres (bagian 5).
+- Panel dan registry tidak terbuka ke internet, tetapi memakai sandi bawaan atau tanpa autentikasi di jaringan internal (bagian 7). ALB Scalable masih bisa dijangkau langsung lewat HTTP.
+- Sisa SPOF Hands On 3: S1 Redis Sentinel dan S3 tarik image sudah ditutup (bukti di `bukti-revisi-handson-3/` dan bagian 11a `PANDUAN-DEPLOY-AWS.md`); S2 SeaweedFS masih usulan, dan audio memang berhenti saat s7 mati.
