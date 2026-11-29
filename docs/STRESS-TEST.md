@@ -314,6 +314,24 @@ Percobaan `docker service update --endpoint-mode dnsrr puisi_poem-service` (09:1
 
 **Status penyebab 504 (jujur):** dua penyebab terbukti dan sudah diperbaiki (memori/swap oleh 150 worker, tabel conntrack penuh). Sisa 504 connect 3 detik dan keterlambatan 1,0 detik di tahap 40 sampai 160 **belum terjelaskan**: SYN pertama ke VIP hilang, terkonsentrasi di satu gateway (s3), dan tidak bisa direproduksi dengan beban sintetis. Dicatat sebagai keterbatasan Scalable pada jalur VIP Swarm di bawah beban nyata.
 
+### 10d. Skenario 3 dan 4 (29 Nov 2026)
+
+**Skenario 3, mode produksi (09:46:31 sampai 09:48:55 UTC, angka dari Pison).** rps sukses Single 3.198 dan Scalable 3.327 (1,04 kali), P99 8 ms dan 17 ms, cache HIT sekitar 98%, 429 sekitar 24% (batas produksi per IP, satu penembak). Penembak jenuh sejak 40 pengguna (CPU 78 sampai 92%), jadi angka ber-`*` adalah batas bawah. Kesimpulan: di produksi cache gateway menutupi beda arsitektur, sebab itu skenario 1 dan 2 memakai mode uji.
+
+**Skenario 4, Scalable saja, 24 pengguna selama 600 detik (penembak mulai 10:00:53 UTC).** Kejadian dipicu dari CloudShell Ridlo; jam UTC detik berikut dicocokkan dengan CSV mentah penembak.
+
+| Kejadian | Jam (UTC) | Hasil |
+|---|---|---|
+| 4a: `docker service scale puisi_redis-3=0` (master Redis, di s3) | 10:02:10 | Sentinel `+sdown` 10:02:16.769, `+odown` 10:02:16.841, `+switch-master` ke redis-1 pada **10:02:18.969** (8 detik sesudah scale 0); 3 Sentinel sepakat, tilt 0 |
+| 4a: `scale puisi_redis-3=1` | 10:02:24 | redis-3 kembali sebagai replika (slave) pada 10:02:36; redis-1 master dengan 2 replika tersambung |
+| 4a: probe `GET /api/puisi` 1 per detik | 10:02:06 sampai 10:04:09 | 113 probe, 0 bukan 200 |
+| 4b: Stop s4 (PRIMARY poem-db-1) | 10:04:52 | s4 berhenti total 10:05:25 (33 detik) |
+| 4b: saat s4 mati (snapshot 10:06:25) | | PRIMARY poem-db pindah ke **poem-db-3 (s6)**; 40 dari 44 layanan penuh (poem-service, poem-relay, poem-consumer, klasifikasi-genre 3/2, 1 node Down); `uji_e2e.py` lewat ALB 10 dari 10 tahap LULUS (register, login, kirim puisi, detail, tag, genre, emosi, audio, pencarian) |
+| 4b: Start s4 | 10:06:46 | s4 running 10:07:04; 10:07:22 (150 detik sejak Stop): **44 layanan penuh**, poem-db-1 kembali sebagai SECONDARY, PRIMARY tetap poem-db-3 |
+| 4b: pemantau lewat ALB selama s4 mati | 10:04:09 sampai 10:11:33 | 420 baris, tidak ada yang bukan 200 atau 202; GET 418 (gagal 0); tulis 84 (gagal 0, kirim ulang 0 kali) |
+
+Setelah run: `9server.sh bersihkan` menghapus 3 akun uji dan 185 puisi uji (sisa 0), Redis galeri dan pencarian dibuat basi, 44 layanan penuh. Peran akhir: master Redis redis-1, PRIMARY poem-db poem-db-3 (s6). Catatan jujur: 4c (matikan satu layanan, `henti`) belum diuji; 4b hanya satu server (s4), tidak ada s2 atau server gateway. Beban 24 pengguna adalah 60% dari tahap terakhir yang lulus SLO di Scalable (40), jadi ringan. Gateway Scalable dikembalikan ke mode uji (`v4-gw-stres`); kembalikan ke produksi dengan `9server.sh mode produksi` sebelum demo.
+
 ## 11. Keterbatasan dan revisi
 
 Diisi dengan angka sesudah run. Yang sudah pasti benar saat ini:
