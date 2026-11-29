@@ -71,7 +71,7 @@ Satu run resmi = keempat skenario versi lengkap. Demo kelas = skenario 1 versi `
 | Campuran | 50 persen galeri `GET /api/puisi?hal=1..5`, 50 persen detail `GET /api/puisi/<id acak>`. Tanpa pencarian (dipisah ke skenario 3) |
 | Tahap pengguna | 10, 40, 80, 160, 320, 480, 640, berhenti lebih awal bila titik hancur total tercapai atau penembak jenuh |
 | Durasi | 20 detik per tahap + 5 detik jeda, sekitar 3 menit per versi; kedua versi berurutan supaya terlihat di grafik ALB per 1 menit |
-| Metrik per tahap | rps, P50, P95, P99, persen galat, persen 429, CPU penembak, distribusi request per replika (`up=` di log gateway), memori server (`memori` tiap 20 detik dari CloudShell), Single juga `vmstat 1` (`si`, `so`, `wa`) |
+| Metrik per tahap | rps, P50, P95, P99, persen galat, persen 429, CPU penembak, gateway yang melayani (header `X-Gateway`), CPU tiap container gateway dan poem-service (`9server.sh catat`; di Swarm poem-service dijangkau lewat VIP, jadi header `X-Upstream` hanya menunjukkan satu alamat), memori server (`memori` tiap 20 detik dari CloudShell), Single juga `vmstat 1` (`si`, `so`, `wa`) |
 | Kriteria lulus per tahap | P99 di bawah 500 ms **dan** galat di bawah 1 persen |
 | Uji dianggap sah bila | tahap yang dipakai untuk kesimpulan tidak dibatasi klien; image, data, dan tahap sama di kedua versi |
 | Keluaran | per versi: rps puncak, P50, P95, P99, galat, ketiga titik; lalu rasio Scalable dibanding Single |
@@ -210,7 +210,7 @@ Langkah CloudShell untuk Pison dan Ridlo: [`PANDUAN-STRESS-TEST-AWS.md`](PANDUAN
 | Alat uji | [`scripts/stres_banding.py`](../scripts/stres_banding.py) (memakai `pilih_path` dan `persentil` dari `uji_stres.py`) | laptop terhadap dua gateway mode uji: skenario 1 sampai 4, `--cepat` 59 sampai 61 detik (tiga kali), dua penembak serentak plus `gabung` (selisih mulai 8 ms), Python 3.9 Linux di container |
 
 Folder bukti per jalan `bukti-stres/<waktu>-<penembak>/`: `meta.json` (alamat ALB disamarkan), `hasil-<versi>.json`, `request-<versi>.csv.gz` (per request:
-waktu, jenis, status, ms, replika, gateway), `distribusi-upstream.json` (dari header `X-Upstream`), `ringkasan.md`, `laporan.html` mandiri dengan grafik SVG.
+waktu, jenis, status, ms, replika, gateway), `distribusi-upstream.json` (dari header `X-Upstream` dan `X-Gateway`; di Swarm upstream adalah VIP, lihat catatan di berkasnya), `ringkasan.md`, `laporan.html` mandiri dengan grafik SVG.
 Ditambah dari CloudShell: `meta-single.txt`, `meta-scalable.txt`, `memori-uji.txt`, `vmstat-uji.txt`, dan tangkapan CloudWatch tanpa nomor akun.
 `bukti-stres/` ada di `.gitignore`; satu folder run resmi di-commit dengan `git add -f`.
 

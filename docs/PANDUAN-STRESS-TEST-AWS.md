@@ -17,7 +17,7 @@ Aturan: alamat ALB, IP, dan nomor akun hanya dikirim lewat chat pribadi, tidak p
 |---|---|---|---|---|
 | R1 | `cd ~/puisi9/kode && git fetch -q origin ridlo/stress-test && git checkout -q -B ridlo/stress-test FETCH_HEAD && cp deploy/aws/*.sh ~/ && cd ~ && git -C ~/puisi9/kode log -1 --oneline` | 10 detik | commit terbaru cabang `ridlo/stress-test` tercetak | `~/puisi9/kode` tidak ada: 9 server memang belum ada, ikuti `PANDUAN-DEPLOY-AWS.md` dari langkah 1 dengan `-b ridlo/stress-test` (sekitar 35 menit), lalu kembali ke R2 |
 | R2 | `bash ~/9server.sh hitung` | 20 detik | `44 layanan penuh, 0 belum` dan 9 node `Ready` | server tidak ada (lab sudah dihapus): deploy ulang seperti R1. Ada yang belum penuh: `PANDUAN-DEPLOY-AWS.md` bagian 9 |
-| R3 | `bash ~/9server.sh mode uji` | 3 sampai 5 menit | `cek lewat ALB: 6 dari 6 jawaban membawa X-Upstream` dan `MODE GATEWAY: uji` | `mengambil berkas mode uji` gagal: cabang belum di GitHub atau R1 belum dijalankan. Kurang dari 6: tunggu 1 menit, jalankan `bash ~/9server.sh mode uji` lagi (aman diulang) |
+| R3 | `bash ~/9server.sh mode uji && bash ~/9server.sh redis` | 3 sampai 5 menit | `cek lewat ALB: 6 dari 6 jawaban membawa X-Upstream`, `MODE GATEWAY: uji`, lalu `REDIS OK ... tilt 0` (membangun image di s1 pernah membuat Sentinel s1 masuk TILT, 28 Nov) | `mengambil berkas mode uji` gagal: cabang belum di GitHub atau R1 belum dijalankan. Kurang dari 6: tunggu 1 menit, jalankan `bash ~/9server.sh mode uji` lagi (aman diulang) |
 | R4 | `bash ~/9server.sh pantau1menit; bash ~/9server.sh meta > ~/puisi9/meta-scalable.txt; tail -5 ~/puisi9/meta-scalable.txt` | 30 detik | daftar instance `enabled` atau `pending` (detailed monitoring), dan berkas meta berisi commit serta replika | `UnauthorizedOperation`: sandbox menolak metrik 1 menit. Catat saja (masuk keterbatasan), lanjutkan |
 | R5 | `cat ~/puisi9/alb-dns` | | satu alamat `...elb.amazonaws.com` | kirim alamat ini ke Pison lewat chat pribadi |
 
@@ -54,17 +54,19 @@ Dijalankan Pison di akun Pison, setelah R3 dan S5 lulus. Kedua versi harus sudah
 
 **Kirim ke Ridlo:** teks tabel dari `log` (salin dari terminal), link laporan, dan `bukti.zip` (perintah zip dicetak `ambil`), `~/puisi1/meta-single.txt`,
 `~/puisi1/vmstat-uji.txt`. Ridlo menyimpan `~/puisi9/meta-scalable.txt` dan `~/puisi9/memori-uji.txt`. Angka uji coba ini **bukan run resmi**; dipakai untuk
-memeriksa apakah alat dan jalurnya benar dan apakah satu penembak cukup.
+memeriksa apakah alat dan jalurnya benar dan apakah satu penembak cukup. Bila angka Scalable bertanda `*` (penembak jenuh), langsung
+`bash ~/penembak.sh luncurkan 3 && bash ~/penembak.sh tunggu && bash ~/penembak.sh kode`, ulangi P2 dan U3, lalu `gabung` (bagian 4).
 
 ## 4. Demo live (hari H) dan perintah lain
 
+- Sebelum demo: kedua versi harus **mode uji** (`demo` menolak berjalan bila tidak). Bila sebelumnya menjalankan skenario 3, kembalikan dulu: `bash ~/9server.sh mode uji` dan `bash ~/1server.sh mode uji`.
 - Demo: `bash ~/penembak.sh masuk`, lalu di dalam sesi `sudo -i` dan `demo` (sama dengan `stres_banding.py --cepat`, di bawah 2 menit). Bila `masuk` gagal
   (plugin sesi tidak ada di CloudShell): EC2, pilih `puisi-penembak-1`, **Connect**, tab **Session Manager**, **Connect**, lalu `sudo -i` dan `demo`.
 - Lebih dari satu penembak: `bash ~/penembak.sh luncurkan 3 && bash ~/penembak.sh tunggu && bash ~/penembak.sh kode`, ulangi P2, lalu `jalankan` seperti biasa
   (semua mulai serentak pada jam yang sama). Sesudah `ambil`, satukan di CloudShell:
   `cd ~/penembak/kode && python3 scripts/stres_banding.py gabung ~/penembak/bukti/bukti-stres/<folder-p1> ~/penembak/bukti/bukti-stres/<folder-p2> ...`
 - Skenario 3 (produksi): `bash ~/9server.sh mode produksi` dan `bash ~/1server.sh mode produksi`, lalu `bash ~/penembak.sh jalankan '--skenario 3'`.
-- Skenario 4 (Scalable): `bash ~/penembak.sh jalankan '--skenario 4 --pengguna N --detik 600'`, lalu Ridlo memicu kejadian sesuai `STRESS-TEST.md` bagian 4
+- Skenario 4 (hanya Scalable; alat melewati Single bila target scalable ada): `bash ~/penembak.sh jalankan '--skenario 4 --pengguna N --detik 600'`, lalu Ridlo memicu kejadian sesuai `STRESS-TEST.md` bagian 4
   (`ujiredis`, `PANTAU=420 bash ~/9server.sh matikan <no>`, `henti`). Catat jam UTC tiap kejadian.
 - Kredit CPU sesudah uji: `bash ~/9server.sh kredit 180` dan `bash ~/1server.sh kredit 180`.
 
