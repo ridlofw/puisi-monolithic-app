@@ -248,7 +248,7 @@ def jam():
 def cetak_kepala_tahap(versi):
     print('\n--- %s ---' % versi.upper(), flush=True)
     print('%8s %9s %8s %8s %8s %8s %7s %6s %5s  %s' % ('pengguna', 'rps', 'P50 ms', 'P95 ms', 'P99 ms', 'galat%', '429%',
-                                                       'CPU%', 'repl', 'SLO'), flush=True)
+                                                       'CPU%', 'gw', 'SLO'), flush=True)
 
 
 def cetak_tahap(h):
@@ -257,7 +257,7 @@ def cetak_tahap(h):
         tanda += ' (dibatasi klien)'
     print('%8d %9.1f %8.1f %8.1f %8.1f %8.2f %7.2f %6s %5d  %s' % (
         h['pengguna'], h['rps'], h['p50_ms'], h['p95_ms'], h['p99_ms'], h['galat_persen'], h['persen_429'],
-        '-' if h['cpu_penembak'] is None else '%.0f' % h['cpu_penembak'], len(h['upstream']), tanda), flush=True)
+        '-' if h['cpu_penembak'] is None else '%.0f' % h['cpu_penembak'], len(h['gateway']), tanda), flush=True)
 
 
 def teks_titik(nilai, tahap, kunci):
@@ -300,8 +300,8 @@ def baris_banding(hasil, skenario):
          teks_titik(tc.get('hancur_slo'), (c or {}).get('tahap', []), 'hancur_slo') if c else None, ''),
         ('titik hancur total', teks_titik(ts.get('hancur_total'), [], '') if s else None,
          teks_titik(tc.get('hancur_total'), [], '') if c else None, ''),
-        ('replika poem-service terlihat', len((s or {}).get('upstream_total', {})) or None,
-         len((c or {}).get('upstream_total', {})) or None, ''),
+        ('gateway yang melayani', len(gabung_hitungan([x['gateway'] for x in (s or {}).get('tahap', [])])) or None,
+         len(gabung_hitungan([x['gateway'] for x in (c or {}).get('tahap', [])])) or None, ''),
         ('tahap dibatasi klien', ', '.join(map(str, ts.get('tahap_dibatasi_klien') or [])) or '-' if s else None,
          ', '.join(map(str, tc.get('tahap_dibatasi_klien') or [])) or '-' if c else None, ''),
     ]
@@ -611,6 +611,8 @@ def simpan_semua(folder, meta, hasil):
                            'gateway': gabung_hitungan([t['gateway'] for t in d.get('tahap', [])])}
                       for sk, d in isi.items() if isinstance(d, dict) and 'tahap' in d}
                   for v, isi in hasil.items()}
+    distribusi['catatan'] = ('upstream = alamat poem-service dari header X-Upstream. Di Swarm poem-service dijangkau lewat VIP, jadi Scalable '
+                             'menampilkan satu alamat; pembagian per replika dibaca dari CPU container di memori-uji.txt (9server.sh catat)')
     with open(os.path.join(folder, 'distribusi-upstream.json'), 'w', encoding='utf-8') as f:
         json.dump(distribusi, f, indent=2)
     with open(os.path.join(folder, 'ringkasan.md'), 'w', encoding='utf-8') as f:
@@ -862,7 +864,8 @@ def main():
     for sk in daftar_sk:
         print('\n######## SKENARIO %s  %s ########' % (sk, jam()), flush=True)
         for versi, url in target.items():
-            if sk == '4' and a.skenario == 'semua' and versi != 'scalable':
+            # skenario 4 hanya untuk Scalable bila target scalable ada (kejadian mati dipicu di akun Scalable)
+            if sk == '4' and 'scalable' in target and versi != 'scalable':
                 continue
             if not periksa_mode(info[versi], sk, a.paksa):
                 continue
