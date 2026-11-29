@@ -274,6 +274,19 @@ Dipantau saat run ulang: baris `table full` di `dmesg` (`9server.sh conntrack` m
 
 ### 10c. U3 ulang (15.44 WIB, sesudah revisi 1) dan penyelidikan sisa 504
 
+Ringkasan U3 ulang (08:44:36 sampai 08:49:03 UTC; angka dari Pison, bukti mentah `meta.json`, CSV, dan `vmstat` ada di Pison):
+
+| | Single | Scalable |
+|---|---|---|
+| rps puncak | 563 | 1.082 (1,92 kali Single) |
+| P99 di 10 pengguna | 50 ms | 29 ms |
+| lulus SLO sampai (pengguna) | 80 | 40 |
+| P99 di 320 pengguna | 6.340 ms | 2.110 ms |
+| galat di 320 pengguna | 0% | 0% (U3 pertama: 14,8%) |
+| hancur total | tidak tercapai | tidak tercapai |
+
+Batas 40 worker Apache terbukti: keduanya 0% galat sampai 320 pengguna. Single masih swap di tahap 160 sampai 320 (tersedia 70 MB, iowait 42%) tetapi tidak ambruk, hanya lambat. Catatan jujur: Scalable lulus SLO hanya sampai 40 pengguna (Single sampai 80) karena sisa 504 connect 3 detik dan keterlambatan 1,0 detik di tahap 40 sampai 160 (di bawah); keunggulan Scalable ada di rps puncak dan P99 beban tinggi, bukan di ambang SLO.
+
 Hasil penembak: 504 masih **16 / 34 / 26** pada tahap 40 / 80 / 160, dan request lambat menumpuk tepat 1,0 sampai 1,1 detik (30 / 71 / 132 / 411 pada tahap 40 sampai 320). Jadi conntrack penuh gugur sebagai penyebab. Gejalanya tetap: SYN pertama ke VIP poem-service hilang lalu diulang di 1 detik dan 3 detik. Bukti sesudah run (hanya baca, CloudShell):
 
 | Pemeriksaan | Hasil |
