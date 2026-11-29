@@ -26,6 +26,15 @@
 #   bash 9server.sh hapus       # hapus server dan Security Group yang dibuat skrip ini
 #   bash 9server.sh tarik       # tarik image registry ke setiap server sesuai pool-nya, sebelum deploy (DRY=1: hanya cetak rencana, tanpa AWS)
 #
+# STRESS TEST (docs/PANDUAN-STRESS-TEST-AWS.md):
+#   bash 9server.sh mode uji|produksi        # gateway mode uji (tanpa cache, header X-Upstream) atau kembali ke produksi
+#   bash 9server.sh henti <layanan> <detik|server>   # matikan satu layanan (replika: scale 0; global: kill -9 di satu server)
+#   bash 9server.sh catat 900 | tee ~/puisi9/memori-uji.txt   # memori semua server berulang dengan jam UTC
+#   bash 9server.sh antrean 600              # isi antrean RabbitMQ tiap 5 detik (skenario 2)
+#   bash 9server.sh meta                     # commit, image, replika, tipe server, kredit CPU (bukti)
+#   bash 9server.sh pantau1menit             # coba detailed monitoring CloudWatch 1 menit
+#   bash 9server.sh kredit 180               # kredit CPU, termasuk surplus yang ditagih
+#
 # TAG IMAGE (sejak kode Pison Bab 10 dan 11 digabung ke main): semua image dibangun dan dipasang dengan TAG (bawaan v4), gateway final dengan
 # GATEWAY_TAG (bawaan ${TAG}-gw). Contoh memperbarui sistem yang berjalan tanpa menimpa image lama (satu-satunya jalan mundur):
 #   TAG=v5 bash 9server.sh image; TAG=v5 bash 9server.sh image2; TAG=v5 bash 9server.sh gateway; TAG=v5 bash 9server.sh stack2
@@ -313,7 +322,7 @@ kuorum() {
 gateway() {
   local CDN="${CDN_URL:-$(grep -h '^CDN_URL=' "$STATE_GAMBAR" "$HOME/.puisi-gambar.state" 2>/dev/null | head -1 | cut -d= -f2)}"
   echo "gateway $GATEWAY_TAG dengan CDN_URL=${CDN:-(kosong: halaman dilayani dari S3 lewat distribusi dua jalur)}"
-  SSM_TUNGGU=120 ssm 1 "cd /opt/puisi && bash deploy/swarm/gateway/buat-cloudfront-conf.sh && docker build -q --build-arg CDN_URL=$CDN -f deploy/swarm/Dockerfile.gateway -t localhost:5000/puisi-gateway:$GATEWAY_TAG . | tail -1 && docker push -q localhost:5000/puisi-gateway:$GATEWAY_TAG | tail -1 && docker service update --detach --image localhost:5000/puisi-gateway:$GATEWAY_TAG puisi_gateway | tail -1"
+  SSM_TUNGGU=120 ssm 1 "cd /opt/puisi && bash deploy/swarm/gateway/buat-cloudfront-conf.sh && docker build -q --build-arg CDN_URL=$CDN --build-arg MODE_GATEWAY=${MODE_GATEWAY:-produksi} -f deploy/swarm/Dockerfile.gateway -t localhost:5000/puisi-gateway:$GATEWAY_TAG . | tail -1 && docker push -q localhost:5000/puisi-gateway:$GATEWAY_TAG | tail -1 && docker service update --detach --image localhost:5000/puisi-gateway:$GATEWAY_TAG puisi_gateway | tail -1"
 }
 
 # Bukti kesehatan klaster dan aplikasi. Disusun dari perintah yang sudah dijalankan manual di AWS; fungsi ini sendiri belum diuji.
@@ -693,6 +702,105 @@ tarik() {
   rm -rf "$d"
 }
 
+# ===== STRESS TEST (docs/STRESS-TEST.md dan docs/PANDUAN-STRESS-TEST-AWS.md) =====
+
+# mode uji|produksi: ganti image gateway ketiga server. uji = ${TAG}-gw-stres (dibangun dengan MODE_GATEWAY=uji: tanpa cache, batas kirim puisi dan
+# pencarian dilonggarkan, header X-Upstream); produksi = $GATEWAY_TAG yang sudah ada di registry (tidak dibangun ulang). Rolling update: 502 singkat
+# bisa terjadi selama penggantian, jadi tunggu baris MODE GATEWAY sebelum menguji.
+GATEWAY_TAG_UJI="${GATEWAY_TAG_UJI:-${TAG}-gw-stres}"
+mode() {
+  local m="${1:-}" tag cab ALB n i
+  case "$m" in uji) tag="$GATEWAY_TAG_UJI" ;; produksi) tag="$GATEWAY_TAG" ;; *) gagal "pakai: bash 9server.sh mode uji|produksi" ;; esac
+  if [ "$m" = uji ]; then
+    cab="${CABANG:-$(git -C "$KODE_DIR" rev-parse --abbrev-ref HEAD)}"
+    # server 1 hanya mengambil dua berkas mode uji; berkas lain dan Swarm config tidak disentuh
+    ssm 1 "cd /opt/puisi && git fetch -q --depth 1 origin $cab && git checkout -q FETCH_HEAD -- deploy/swarm/Dockerfile.gateway deploy/swarm/gateway/mode-uji.sh && echo \"berkas mode uji dari $cab \$(git rev-parse --short FETCH_HEAD)\"" \
+      || gagal "mengambil berkas mode uji dari cabang $cab (sudah di-push ke GitHub?)"
+    MODE_GATEWAY=uji GATEWAY_TAG="$tag" gateway
+  else
+    ssm 1 "docker service update --detach --image localhost:5000/puisi-gateway:$tag puisi_gateway | tail -1"
+  fi
+  echo "menunggu 3 task gateway berjalan dengan image $tag (maks 5 menit)..."
+  for i in $(seq 1 30); do
+    sleep 10
+    n="$(ssm 1 "docker service ps puisi_gateway --filter desired-state=running --format '{{.Image}} {{.CurrentState}}'" | grep -E "puisi-gateway:${tag}(@| |$)" | grep -c Running)"
+    [ "$n" = 3 ] && break
+  done
+  ssm 1 "docker service ps puisi_gateway --filter desired-state=running --format '{{.Node}} {{.Image}} {{.CurrentState}}' | sed 's/@sha256:[0-9a-f]*//'"
+  ALB="http://$(cat "$W/alb-dns")"
+  n="$(for i in 1 2 3 4 5 6; do curl -s -m 5 -D - -o /dev/null "$ALB/api/puisi?hal=1" | grep -ci '^x-upstream'; done | grep -c '^1')"
+  echo "cek lewat ALB: $n dari 6 jawaban membawa X-Upstream (mode uji harus 6, produksi 0)"
+  echo "$m $tag $(date -u +%FT%TZ)" > "$W/mode-gateway"
+  echo "MODE GATEWAY: $m ($tag)"
+}
+
+# henti <layanan> <detik|nomor-server>: matikan SATU layanan, mis. saat dibebani. Belum diuji di AWS.
+#   layanan replika (redis-N, rabbitmq-N, search-service, search-consumer, text-to-speech, seaweedfs): scale ke 0, tunggu <detik>, kembalikan
+#   layanan global (gateway, poem-service, auto-tagging, klasifikasi-genre, ...): `docker service scale` menolak layanan global, jadi proses utama
+#   container di server <no> dibunuh dengan kill -9 (meniru crash), lalu diukur detik sampai Swarm menjalankan container baru
+henti() {
+  local svc="${1:-}" arg="${2:-}" jenis
+  [ -n "$svc" ] && [ -n "$arg" ] || gagal "pakai: bash 9server.sh henti <layanan> <detik|nomor-server>"
+  jenis="$(ssm "${MGR:-1}" "docker service inspect puisi_$svc --format '{{if .Spec.Mode.Global}}global{{else}}{{.Spec.Mode.Replicated.Replicas}}{{end}}'" | head -1)"
+  case "$jenis" in
+    global)
+      case "$arg" in [1-9]) ;; *) gagal "puisi_$svc berjalan mode global: argumen kedua adalah nomor server (1 sampai 9)" ;; esac
+      SSM_TUNGGU=80 ssm "$arg" "c=\$(docker ps -qf name=puisi_$svc. | head -1); [ -n \"\$c\" ] || { echo 'tidak ada container puisi_$svc di server $arg'; exit 1; }; p=\$(docker inspect -f '{{.State.Pid}}' \$c); t0=\$(date +%s); echo \"\$(date -u +%T) UTC (\$t0) kill -9 puisi_$svc di s$arg (container \$c)\"; kill -9 \$p; for i in \$(seq 1 120); do sleep 1; b=\$(docker ps -qf name=puisi_$svc. --filter status=running | head -1); if [ -n \"\$b\" ] && [ \"\$b\" != \"\$c\" ]; then echo \"\$(date -u +%T) UTC container baru \$b berjalan, \$((\$(date +%s)-t0)) detik sesudah kill (belum tentu sehat)\"; exit 0; fi; done; echo 'belum ada container baru dalam 120 detik'"
+      ;;
+    ''|*[!0-9]*) gagal "puisi_$svc tidak ditemukan: $jenis" ;;
+    *)
+      echo "$(date -u +%T) UTC ($(date +%s)) scale puisi_$svc $jenis -> 0 selama $arg detik"
+      ssm "${MGR:-1}" "docker service scale --detach puisi_$svc=0 >/dev/null && echo ok"
+      sleep "$arg"
+      echo "$(date -u +%T) UTC ($(date +%s)) scale puisi_$svc 0 -> $jenis"
+      SSM_TUNGGU=80 ssm "${MGR:-1}" "docker service scale puisi_$svc=$jenis >/dev/null 2>&1; docker service ls --filter name=puisi_$svc --format '{{.Name}} {{.Replicas}}'"
+      echo "$(date -u +%T) UTC selesai"
+      ;;
+  esac
+}
+
+# catat <detik>: memori semua server berulang (sekitar tiap 30 detik) dengan jam UTC, untuk disandingkan dengan tahap stress test.
+#   bash 9server.sh catat 900 | tee ~/puisi9/memori-uji.txt
+catat() {
+  local akhir=$(( $(date +%s) + ${1:-300} ))
+  while [ "$(date +%s)" -lt "$akhir" ]; do echo "== $(date -u +%T) UTC ($(date +%s))"; memori; sleep "${SELANG:-15}"; done
+}
+
+# antrean <detik>: isi antrean RabbitMQ tiap sekitar 5 detik (skenario 2). Dicatat di server 1 dalam satu perintah SSM, satu baris per contoh.
+antrean() {
+  local d="${1:-600}"
+  [ "$d" -le 1500 ] || gagal "maksimal 1500 detik per perintah (batas SSM)"
+  SSM_TUNGGU=$(( d / 3 + 40 )) ssm 1 "r=\$(docker ps -qf name=puisi_rabbitmq-1. | head -1); [ -n \"\$r\" ] || { echo 'rabbitmq-1 tidak ada di server 1'; exit 1; }; akhir=\$((\$(date +%s)+$d)); echo 'epoch jam_UTC tag genre emosi tts hasil indeks dlq'; while [ \$(date +%s) -lt \$akhir ]; do docker exec \$r rabbitmqctl -q list_queues name messages 2>/dev/null | awk -v t=\$(date +%s) -v j=\$(date -u +%T) '{m[\$1]=\$2} END{d=0; for (k in m) if (k ~ /\\.dlq\$/) d+=m[k]; print t, j, m[\"q.auto-tagging\"]+0, m[\"q.klasifikasi-genre\"]+0, m[\"q.analisis-emosi\"]+0, m[\"q.text-to-speech\"]+0, m[\"q.puisi-hasil\"]+0, m[\"q.pencarian-indeks\"]+0, d}'; sleep 5; done"
+}
+
+# meta: yang benar-benar ter-deploy, untuk bukti stress test (simpan sebagai meta-scalable.txt di folder bukti)
+meta() {
+  local ids; ids="$(cut -f2 "$TSV" | tr '\n' ' ')"
+  echo "waktu: $(date -u '+%F %T UTC')   region: $REGION"
+  echo "mode gateway (catatan CloudShell): $(cat "$W/mode-gateway" 2>/dev/null || echo 'belum pernah diganti, berarti produksi')"
+  ssm 1 "echo \"commit server 1: \$(git -C /opt/puisi log -1 --format='%h %s')\"; echo 'berkas yang berbeda dari commit itu:'; git -C /opt/puisi status --short | head -10; docker service ls --format '{{.Name}} {{.Mode}} {{.Replicas}} {{.Image}}' | sed 's/@sha256:[0-9a-f]*//' | sort"
+  aws ec2 describe-instances --instance-ids $ids --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,InstanceType,Placement.AvailabilityZone,State.Name]' --output text | sort
+  aws ec2 describe-instance-credit-specifications --instance-ids $ids --query 'InstanceCreditSpecifications[].CpuCredits' --output text | tr '\t' '\n' | sort | uniq -c | sed 's/^ */kredit CPU: /'
+  aws ec2 describe-instances --instance-ids $ids --query 'Reservations[].Instances[].Monitoring.State' --output text | tr '\t' '\n' | sort | uniq -c | sed 's/^ */pemantauan CloudWatch (disabled = 5 menit, enabled = 1 menit): /'
+}
+
+# pantau1menit: coba nyalakan detailed monitoring CloudWatch (metrik EC2 per 1 menit). Sandbox bisa menolaknya; hasilnya dicatat apa adanya.
+pantau1menit() {
+  aws ec2 monitor-instances --instance-ids $(cut -f2 "$TSV" | tr '\n' ' ') --query 'InstanceMonitorings[].[InstanceId,Monitoring.State]' --output text 2>&1 | head -12
+}
+
+# kredit [menit]: kredit CPU tiap server dalam N menit terakhir (bawaan 180): saldo, saldo surplus, dan surplus yang DITAGIH (mode unlimited)
+kredit() {
+  local m="${1:-180}" nama id mulai akhir
+  mulai="$(date -u -d "-$m min" +%FT%TZ)"; akhir="$(date -u +%FT%TZ)"
+  while IFS=$'\t' read -r nama id _; do
+    printf '%s  saldo=%s  surplus=%s  ditagih=%s\n' "$nama" \
+      "$(aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUCreditBalance --dimensions Name=InstanceId,Value="$id" --start-time "$mulai" --end-time "$akhir" --period $((m * 60)) --statistics Minimum --query 'Datapoints[0].Minimum' --output text)" \
+      "$(aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUSurplusCreditBalance --dimensions Name=InstanceId,Value="$id" --start-time "$mulai" --end-time "$akhir" --period $((m * 60)) --statistics Maximum --query 'Datapoints[0].Maximum' --output text)" \
+      "$(aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name CPUSurplusCreditsCharged --dimensions Name=InstanceId,Value="$id" --start-time "$mulai" --end-time "$akhir" --period $((m * 60)) --statistics Sum --query 'Datapoints[0].Sum' --output text)"
+  done < "$TSV"
+}
+
 case "${1:-}" in
   luncurkan) luncurkan 2>&1 | bersih ;;
   tarik)     tarik 2>&1 | bersih ;;
@@ -722,5 +830,12 @@ case "${1:-}" in
   cloudfront) shift; cloudfront "$@" 2>&1 | bersih ;;  # bash 9server.sh cloudfront [buat|unggah|status|hapus]
   cek)       cek 2>&1 | bersih ;;
   hapus)     hapus 2>&1 | bersih ;;
+  mode)      shift; mode "$@" 2>&1 | bersih ;;      # bash 9server.sh mode uji|produksi
+  henti)     shift; henti "$@" 2>&1 | bersih ;;     # bash 9server.sh henti <layanan> <detik|nomor-server>
+  catat)     shift; catat "$@" 2>&1 | bersih ;;     # bash 9server.sh catat <detik>
+  antrean)   shift; antrean "$@" 2>&1 | bersih ;;   # bash 9server.sh antrean <detik>
+  meta)      meta 2>&1 | bersih ;;
+  pantau1menit) pantau1menit 2>&1 | bersih ;;
+  kredit)    shift; kredit "$@" 2>&1 | bersih ;;    # bash 9server.sh kredit [menit]
   *) sed -n '2,28p' "$0" ;;
 esac
