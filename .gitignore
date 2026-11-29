@@ -12,3 +12,6 @@ node_modules/
 *.mp3
 *.wav
 *.onnx
+
+# hasil stress test per jalan; satu folder run resmi di-commit dengan git add -f
+bukti-stres/

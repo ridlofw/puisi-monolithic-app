@@ -234,6 +234,8 @@ def titik(tahap):
             break
     p = max(sah, key=lambda h: h['rps'])
     t['puncak'] = {k: p[k] for k in ('pengguna', 'rps', 'p50_ms', 'p95_ms', 'p99_ms', 'galat_persen')}
+    # penembak jenuh sebelum SLO patah: angka puncak dan lulus terakhir hanya batas bawah kemampuan server
+    t['terpotong_klien'] = bool(t['tahap_dibatasi_klien']) and t['hancur_slo'] is None
     return t
 
 
@@ -278,11 +280,20 @@ def baris_banding(hasil, skenario):
     s, c = hasil.get('single', {}).get(skenario), hasil.get('scalable', {}).get(skenario)
     ts, tc = (s or {}).get('titik', {}), (c or {}).get('titik', {})
     ps, pc = ts.get('puncak') or {}, tc.get('puncak') or {}
+    bs, bc = ts.get('terpotong_klien'), tc.get('terpotong_klien')
+
+    def tanda(nilai, potong):
+        return nilai if nilai is None or not potong else '%s *' % nilai
+
+    def rasio_aman(a, b):
+        r = rasio(a, b)
+        return r if r == '-' or not (bs or bc) else r + ' *'
+
     baris = [
-        ('rps puncak', ps.get('rps'), pc.get('rps'), rasio(ps.get('rps'), pc.get('rps'))),
+        ('rps puncak', tanda(ps.get('rps'), bs), tanda(pc.get('rps'), bc), rasio_aman(ps.get('rps'), pc.get('rps'))),
         ('P99 saat puncak (ms)', ps.get('p99_ms'), pc.get('p99_ms'), ''),
-        ('pengguna terakhir lulus SLO', ts.get('lulus_terakhir'), tc.get('lulus_terakhir'),
-         rasio(ts.get('lulus_terakhir'), tc.get('lulus_terakhir'))),
+        ('pengguna terakhir lulus SLO', tanda(ts.get('lulus_terakhir'), bs), tanda(tc.get('lulus_terakhir'), bc),
+         rasio_aman(ts.get('lulus_terakhir'), tc.get('lulus_terakhir'))),
         ('titik jenuh', teks_titik(ts.get('jenuh'), (s or {}).get('tahap', []), 'jenuh') if s else None,
          teks_titik(tc.get('jenuh'), (c or {}).get('tahap', []), 'jenuh') if c else None, ''),
         ('titik hancur SLO', teks_titik(ts.get('hancur_slo'), (s or {}).get('tahap', []), 'hancur_slo') if s else None,
@@ -297,6 +308,13 @@ def baris_banding(hasil, skenario):
     return baris
 
 
+BINTANG = '* penembak jenuh sebelum SLO patah: angka ini batas bawah kemampuan server, bukan batasnya; tambah penembak'
+
+
+def ada_bintang(hasil, skenario):
+    return any(((isi.get(skenario) or {}).get('titik') or {}).get('terpotong_klien') for isi in hasil.values())
+
+
 def cetak_tabel_akhir(hasil, skenario):
     baris = baris_banding(hasil, skenario)
     garis = '=' * 78
@@ -306,6 +324,8 @@ def cetak_tabel_akhir(hasil, skenario):
     print('   %-30s %14s %14s %10s' % ('', 'SINGLE', 'SCALABLE', 'RASIO'))
     for label, a, b, r in baris:
         print('   %-30s %14s %14s %10s' % (label, '-' if a is None else a, '-' if b is None else b, r))
+    if ada_bintang(hasil, skenario):
+        print('   ' + BINTANG)
     print(garis, flush=True)
 
 
@@ -619,6 +639,8 @@ def ringkasan_md(meta, hasil):
         for label, x, y, r in baris_banding(hasil, sk):
             b.append('| %s | %s | %s | %s |' % (label, '-' if x is None else x, '-' if y is None else y, r or ''))
         b.append('')
+        if ada_bintang(hasil, sk):
+            b += [BINTANG, '']
         for versi, isi in hasil.items():
             if sk not in isi:
                 continue
@@ -695,7 +717,7 @@ def laporan_html(meta, hasil):
         baris = ''.join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
             l, '-' if a is None else a, '-' if b is None else b, r) for l, a, b, r in baris_banding(hasil, sk))
         isi.append('<h2>Skenario %s</h2><div class="t"><table><tr><th></th><th>Single</th><th>Scalable</th><th>Rasio</th></tr>%s</table></div>'
-                   '<div class="g">%s%s</div>' % (sk, baris, svg_garis('rps per jumlah pengguna', seri, 'rps', 'rps'),
+                   '%s<div class="g">%s%s</div>' % (sk, baris, '<p>%s</p>' % BINTANG if ada_bintang(hasil, sk) else '', svg_garis('rps per jumlah pengguna', seri, 'rps', 'rps'),
                                                  svg_garis('P99 per jumlah pengguna', seri, 'p99_ms', 'ms', SLO_P99_MS)))
     md = ringkasan_md(meta, hasil)
     return '''<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
