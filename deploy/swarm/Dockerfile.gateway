@@ -27,5 +27,11 @@ RUN if [ -n "$CDN_URL" ]; then \
       && grep -q "cdn: '${u}'," /usr/share/nginx/html/js/api.js; \
     fi
 
+# Mode uji stress test (docs/STRESS-TEST.md): --build-arg MODE_GATEWAY=uji, dengan tag image sendiri (mis. v4-gw-stres).
+# Bawaan produksi: skrip tidak dijalankan dan konfigurasi tetap seperti di atas.
+ARG MODE_GATEWAY=produksi
+COPY deploy/swarm/gateway/mode-uji.sh /tmp/mode-uji.sh
+RUN if [ "$MODE_GATEWAY" = uji ]; then sh /tmp/mode-uji.sh; fi && rm -f /tmp/mode-uji.sh
+
 # gagal lebih awal saat build bila sintaks Nginx salah
 RUN nginx -t
