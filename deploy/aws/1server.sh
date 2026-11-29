@@ -17,6 +17,13 @@
 #   bash 1server.sh jalankan 'docker ps'   # perintah apa pun di server
 #   YA=1 bash 1server.sh hapus    # hapus server dan Security Group yang dibuat skrip ini
 #                                 # (Lambda, bucket S3, dan CloudFront dihapus dengan skripnya sendiri, lihat panduan)
+#   STRESS TEST (docs/PANDUAN-STRESS-TEST-AWS.md):
+#   bash 1server.sh alb buat|status|hapus   # ALB khusus uji di depan server ini; alamatnya di ~/puisi1/alb-uji-dns
+#   bash 1server.sh mode uji|produksi       # gateway mode uji (tanpa cache, header X-Upstream) atau kembali ke produksi
+#   bash 1server.sh henti <layanan> [detik] # hentikan satu container sementara
+#   bash 1server.sh catat 240 | tee ~/puisi1/vmstat-uji.txt   # vmstat dan memori dengan jam UTC
+#   bash 1server.sh antrean 600             # isi antrean RabbitMQ tiap 5 detik
+#   bash 1server.sh meta | pantau1menit | kredit 180   # bukti deploy, CloudWatch 1 menit, kredit CPU dan EBSReadBytes
 #
 # Persiapan di CloudShell (sekali): git clone -b <cabang> https://github.com/ridlofw/puisi-monolithic-app.git ~/puisi1/kode
 # Semua catatan keadaan ada di ~/puisi1 (TIDAK memakai ~/puisi9 milik versi 9 server). Aman diulang.
@@ -218,11 +225,91 @@ hapus() {
   if [ -n "$B" ]; then aws s3 rb "s3://$B" --force >/dev/null && echo "bucket $B dihapus" && rm -f "$W/bucket"; fi
 }
 
+# ===== STRESS TEST (docs/STRESS-TEST.md dan docs/PANDUAN-STRESS-TEST-AWS.md) =====
+
+# mode uji|produksi: ganti image gateway. Image produksi disimpan sekali sebagai puisi-gateway:single-produksi; image uji puisi-gateway:single-stres
+# dibangun dengan MODE_GATEWAY=uji (tanpa cache, batas dilonggarkan, header X-Upstream). Yang dipilih diberi tag puisi-gateway:single lalu container
+# gateway dibuat ulang (beberapa detik tanpa gateway).
+mode() {
+  local m="${1:-}" cab
+  case "$m" in uji|produksi) ;; *) gagal "pakai: bash 1server.sh mode uji|produksi" ;; esac
+  cab="${CABANG:-$(git -C "$KODE_DIR" rev-parse --abbrev-ref HEAD)}"
+  SSM_TUNGGU=200 ssm "set -e; cd /opt/puisi; docker image inspect puisi-gateway:single-produksi >/dev/null 2>&1 || docker tag puisi-gateway:single puisi-gateway:single-produksi; \
+    if [ $m = uji ]; then git fetch -q --depth 1 origin $cab && git checkout -q FETCH_HEAD -- deploy/swarm/Dockerfile.gateway deploy/swarm/gateway/mode-uji.sh; \
+      bash deploy/swarm/gateway/buat-cloudfront-conf.sh >/dev/null; docker build -q --build-arg CDN_URL=${CDN_URL:-} --build-arg MODE_GATEWAY=uji -f deploy/swarm/Dockerfile.gateway -t puisi-gateway:single-stres . ; \
+      docker tag puisi-gateway:single-stres puisi-gateway:single; else docker tag puisi-gateway:single-produksi puisi-gateway:single; fi; \
+    $DC up -d --no-build --no-deps --force-recreate gateway 2>&1 | tail -2; sleep 3; curl -s -o /dev/null -w 'healthz=%{http_code}\n' http://127.0.0.1/healthz; \
+    curl -s -D - -o /dev/null 'http://127.0.0.1/api/puisi?hal=1' | grep -ci '^x-upstream' | sed 's/^/jawaban dengan X-Upstream (uji 1, produksi 0): /'" \
+    || gagal "mengganti mode gateway (cabang $cab sudah di-push ke GitHub?)"
+  echo "$m $(date -u +%FT%TZ)" > "$W/mode-gateway"
+  echo "MODE GATEWAY: $m"
+}
+
+# alb buat|status|hapus: ALB untuk stress test (deploy/aws/alb.sh dengan VERSI=single). Alamatnya di ~/puisi1/alb-uji-dns.
+alb() {
+  [ -f "$KODE_DIR/deploy/aws/alb.sh" ] || gagal "$KODE_DIR belum berisi repositori"
+  VERSI=single bash "$KODE_DIR/deploy/aws/alb.sh" "${1:-buat}"
+}
+
+# henti <layanan> [detik]: hentikan satu container selama N detik (bawaan 60), lalu nyalakan lagi. Belum diuji di AWS.
+henti() {
+  local svc="${1:-}" d="${2:-60}"
+  [ -n "$svc" ] || gagal "pakai: bash 1server.sh henti <layanan> [detik]"
+  echo "$(date -u +%T) UTC ($(date +%s)) stop $svc selama $d detik"
+  ssm "cd /opt/puisi && $DC stop $svc 2>&1 | tail -1"
+  sleep "$d"
+  echo "$(date -u +%T) UTC ($(date +%s)) start $svc"
+  ssm "cd /opt/puisi && $DC start $svc 2>&1 | tail -1 && $DC ps $svc --format '{{.Service}} {{.Status}}'"
+}
+
+# catat <detik>: vmstat (si, so = swap masuk dan keluar KB/detik; wa = menunggu disk) dengan jam UTC, dan memori tiap 20 detik. Maks 1500 detik.
+catat() {
+  local d="${1:-240}" iv
+  [ "$d" -le 1500 ] || gagal "maksimal 1500 detik per perintah (batas SSM)"
+  iv=$(( d / 400 + 1 ))
+  SSM_TUNGGU=$(( d / 3 + 40 )) ssm "( for i in \$(seq 1 $(( d / 20 ))); do echo \"== \$(date -u +%T) UTC \$(free -m | awk 'NR==2{printf \"tersedia %s MB\", \$7} NR==3{printf \", swap %s MB\", \$3}')\"; sleep 20; done ) & \
+    vmstat -n $iv $(( d / iv )) | awk 'NR>2{printf \"%s r=%s b=%s si=%s so=%s us=%s sy=%s wa=%s st=%s\n\", strftime(\"%H:%M:%S\", systime(), 1), \$1, \$2, \$7, \$8, \$13, \$14, \$16, \$17; fflush()}'; wait"
+}
+
+# antrean <detik>: isi antrean RabbitMQ tiap sekitar 5 detik (skenario 2), satu baris per contoh.
+antrean() {
+  local d="${1:-600}"
+  [ "$d" -le 1500 ] || gagal "maksimal 1500 detik per perintah (batas SSM)"
+  SSM_TUNGGU=$(( d / 3 + 40 )) ssm "cd /opt/puisi; akhir=\$((\$(date +%s)+$d)); echo 'epoch jam_UTC tag genre emosi tts hasil indeks dlq'; while [ \$(date +%s) -lt \$akhir ]; do $DC exec -T rabbitmq-1 rabbitmqctl -q list_queues name messages 2>/dev/null | awk -v t=\$(date +%s) -v j=\$(date -u +%T) '{m[\$1]=\$2} END{d=0; for (k in m) if (k ~ /\\.dlq\$/) d+=m[k]; print t, j, m[\"q.auto-tagging\"]+0, m[\"q.klasifikasi-genre\"]+0, m[\"q.analisis-emosi\"]+0, m[\"q.text-to-speech\"]+0, m[\"q.puisi-hasil\"]+0, m[\"q.pencarian-indeks\"]+0, d}'; sleep 5; done"
+}
+
+# meta: yang benar-benar ter-deploy, untuk bukti stress test (simpan sebagai meta-single.txt di folder bukti)
+meta() {
+  local id; id="$(id_server)"
+  echo "waktu: $(date -u '+%F %T UTC')   region: $REGION"
+  echo "mode gateway (catatan CloudShell): $(cat "$W/mode-gateway" 2>/dev/null || echo 'belum pernah diganti, berarti produksi')"
+  ssm "cd /opt/puisi && echo \"commit server: \$(git log -1 --format='%h %s')\"; echo 'berkas yang berbeda dari commit itu:'; git status --short | head -10; $DC ps --format '{{.Service}} {{.Image}} {{.Status}}' | sort; docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep gateway"
+  aws ec2 describe-instances --instance-ids "$id" --query 'Reservations[0].Instances[0].[Tags[?Key==`Name`]|[0].Value,InstanceType,Placement.AvailabilityZone,State.Name,Monitoring.State]' --output text
+  aws ec2 describe-instance-credit-specifications --instance-ids "$id" --query 'InstanceCreditSpecifications[0].CpuCredits' --output text | sed 's/^/kredit CPU: /'
+}
+
+pantau1menit() {
+  aws ec2 monitor-instances --instance-ids "$(id_server)" --query 'InstanceMonitorings[].[InstanceId,Monitoring.State]' --output text 2>&1 | head -5
+}
+
+# kredit [menit]: kredit CPU (termasuk surplus yang DITAGIH) dan EBSReadBytes (baca disk, termasuk swap) dalam N menit terakhir (bawaan 180)
+kredit() {
+  local m="${1:-180}" id mulai akhir x
+  id="$(id_server)"; mulai="$(date -u -d "-$m min" +%FT%TZ)"; akhir="$(date -u +%FT%TZ)"
+  for x in CPUCreditBalance:Minimum CPUSurplusCreditBalance:Maximum CPUSurplusCreditsCharged:Sum EBSReadBytes:Sum; do
+    printf '%s %s = %s\n' "${x%%:*}" "${x##*:}" "$(aws cloudwatch get-metric-statistics --namespace AWS/EC2 --metric-name "${x%%:*}" --dimensions Name=InstanceId,Value="$id" \
+      --start-time "$mulai" --end-time "$akhir" --period $((m * 60)) --statistics "${x##*:}" --query "Datapoints[0].${x##*:}" --output text)"
+  done
+}
+
 set -o pipefail
 case "${1:-}" in
   luncurkan|tunggu|bangun|status|naik|memori|verifikasi|buka|hapus) "$1" 2>&1 | bersih ;;
   kode) kode "${2:-}" 2>&1 | bersih ;;
   cloudfront) cloudfront "${2:-}" 2>&1 | bersih ;;
   jalankan) shift; ssm "$*" 2>&1 | bersih ;;
-  *) sed -n '2,22p' "$0" ;;
+  mode|henti|catat|antrean|kredit) c="$1"; shift; "$c" "$@" 2>&1 | bersih ;;
+  meta|pantau1menit) "$1" 2>&1 | bersih ;;
+  alb) alb "${2:-buat}" ;;
+  *) sed -n '2,31p' "$0" ;;
 esac
