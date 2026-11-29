@@ -11,6 +11,14 @@ penembak --HTTP--> ALB Single                                          penembak 
 
 Aturan: alamat ALB, IP, dan nomor akun hanya dikirim lewat chat pribadi, tidak pernah ditulis ke repositori. Setelah selesai, hapus semua (bagian 5).
 
+**Dari mana menjalankan.** Skrip ini skrip bash Linux. Tempat yang sudah terbukti: **AWS CloudShell** (`1server.sh` dan `9server.sh` dijalankan di sana 28 Nov).
+Dari laptop juga bisa, tetapi lewat **WSL (Ubuntu)** dengan AWS CLI v2, `python3`, dan plugin Session Manager terpasang, plus kredensial lab di `~/.aws/credentials`.
+**Jangan lewat Git Bash Windows:** skrip menulis berkas sementara di `/tmp` lalu memberikannya ke AWS CLI sebagai `file:///tmp/...`, dan `aws.exe` Windows
+tidak bisa membaca path itu; `python3` juga sering tidak ada di Windows. Perintah di bawah sama persis di CloudShell maupun WSL.
+
+**Timer lab.** Menurut README lab (info Pison, 29 Nov): klik **Start Lab** lagi sebelum timer 0:00 memperpanjang sesi tanpa menghapus sumber daya.
+Bila timer sampai 0:00, anggap semuanya hilang dan deploy ulang dari nol.
+
 ## 1. Ridlo: siapkan Scalable (akun Ridlo)
 
 | # | Perintah | Waktu | Berhasil bila | Bila gagal |
@@ -51,6 +59,11 @@ Dijalankan Pison di akun Pison, setelah R3 dan S5 lulus. Kedua versi harus sudah
 | U2 | Ridlo: `bash ~/9server.sh antrean 120`; Pison: `bash ~/1server.sh antrean 120` | 2 menit | kolom `tag genre emosi tts` semuanya 0 di baris terakhir | belum 0 (terutama `tts`): tunggu dan ulangi; skenario 1 baru dimulai setelah semua antrean kosong |
 | U3 | `bash ~/penembak.sh jalankan '--skenario 1 --tahap 10,40,80,160,320'` lalu ulangi `bash ~/penembak.sh log` | sekitar 5 menit | tabel per tahap untuk kedua versi, tabel akhir `HASIL SKENARIO 1`, baris `bukti:` | banyak `LANGGAR` sejak tahap 10 dengan galat 100: target tidak terjangkau, ulangi P2. Semua tahap `(dibatasi klien)`: penembak jenuh, catat dan lanjutkan |
 | U4 | `bash ~/penembak.sh ambil` | 1 menit | `diunggah ...`, link presigned laporan, folder `~/penembak/bukti/bukti-stres/` | `AccessDenied` saat unggah: peran lab penembak tidak boleh S3. Salin teks tabel dari `log` saja, dan kabari Ridlo |
+
+**Bila Scalable belum menyala** (lab Ridlo menyusul): jalankan P2 dengan target Single saja (`bash ~/penembak.sh target single=http://$(cat ~/puisi1/alb-uji-dns)`),
+lalu U1 dan U3 seperti biasa; alat menerima satu target. Hasil ini sudah sah sebagai bukti Single (ada `meta.json` dan CSV mentah) dan sekaligus menguji alat di AWS.
+Begitu R3 lulus, ulangi P2 dengan kedua target, lalu U1 (cukup `--jumlah 50` bila galeri Single sudah terisi) dan U3, supaya perbandingan diambil dalam satu jalan
+dengan kondisi yang sama. Urutan **laporan** tetap skenario 1, 2, 3, 4; skenario 2 dijalankan lebih dulu hanya karena galeri harus terisi sebelum skenario 1.
 
 **Kirim ke Ridlo:** teks tabel dari `log` (salin dari terminal), link laporan, dan `bukti.zip` (perintah zip dicetak `ambil`), `~/puisi1/meta-single.txt`,
 `~/puisi1/vmstat-uji.txt`. Ridlo menyimpan `~/puisi9/meta-scalable.txt` dan `~/puisi9/memori-uji.txt`. Angka uji coba ini **bukan run resmi**; dipakai untuk
