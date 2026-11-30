@@ -320,8 +320,9 @@ Tangkapan layar (header AWS yang memuat nomor akun sudah dipotong):
 | `26-percobaan-instance-ke-10-berhasil-dibuat.jpg` | AWS menerima instance ke-10 (saya hapus segera) |
 | `27-uji-batas-region-dihentikan-9-detik.jpg` | instance di `us-west-2` dihentikan sistem lab 9 detik setelah peluncuran |
 | `28-aplikasi-9server-sentinel-lewat-https-28nov.jpg` | (28 Nov) halaman aplikasi versi final lewat HTTPS CloudFront |
-| `29-indeks-1-consumer.png`, `30-indeks-3-consumer.png` | (30 Nov) `indeks-paralel`: 99,9 s dengan 1 consumer, 39,6 s dengan 3 consumer |
-| `31-memori-sebelum-sesudah-3-consumer.png` | (30 Nov) `9server.sh memori` sebelum dan sesudah scale ke 3 consumer |
+| `29-indeks-1-consumer.png` | (30 Nov) `9server.sh memori` sebelum, `search-consumer` 1/1, lalu `indeks-paralel` 99,9 s (BELUM) dengan 1 consumer |
+| `30-indeks-3-consumer.png` | (30 Nov) `indeks-paralel` 39,6 s (LULUS) dengan 3 consumer |
+| `31-memori-sebelum-sesudah-3-consumer.png` | (30 Nov) scale ke 3, ketiga task di tiga node berbeda, lalu `9server.sh memori` sesudahnya (angka sebelum ada di gambar 29) |
 
 Log CloudShell di [`log-cloudshell/`](bukti-aws/log-cloudshell/): `swarm.log` (pembentukan Swarm), `cek.log` (keadaan layanan), `verifikasi.log`, `lambda.log` (skrip gambar; akhiran nomor akun sudah dihapus),
 `mon.log` (pemantau 508 probe), `saat-mati.txt` (probe saat server dimatikan), `uji-instance-ke-10.log`, `uji-batas-instance.log`, `uji-batas-pelaku.log`, `uji-batas-region.log`, `uji-tipe-instance.log`, `analisis-batas.log` (batas EC2), `penempatan-layanan.txt` (penempatan sebenarnya), `uji-pison-23nov.txt` (kode Pison), `deploy-9server-sentinel-28nov.txt` (28 Nov: deploy dari nol, Redis Sentinel, failover, TILT, memori).
