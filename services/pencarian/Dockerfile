@@ -29,4 +29,4 @@ HEALTHCHECK --interval=10s --timeout=3s --retries=6 \
     CMD php -r "exit(@file_get_contents('http://127.0.0.1:8080/sehat') === false ? 1 : 0);"
 
 # indeks dibuat dulu (menunggu OpenSearch, tidak fatal bila gagal), lalu Apache
-CMD ["sh", "-c", "php bin/siapkan_indeks.php; exec apache2-foreground"]
+CMD ["sh", "-c", "php bin/siapkan_indeks.php & exec apache2-foreground"]
