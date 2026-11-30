@@ -12,10 +12,11 @@
 #  2. OpenSearch: heap JVM 384 MB (stack.yaml: 512 MB) dan agen "performance analyzer" dimatikan. Server pool pencarian (server 1 sampai 3)
 #                 juga menjalankan RabbitMQ, Redis, gateway dan dua worker, serta menjadi manager Swarm; memori tersedia hanya sekitar 1,1 GB.
 #  3. text-to-speech: 1 replika (stack.yaml: global = satu per server tts). Satu worker Piper cukup untuk demo dan menghemat sekitar 2 x 250 MB.
-#  4. search-consumer: 1 replika (stack.yaml sendiri menulis bahwa banyak consumer BELUM diuji di Swarm). Catatan: Compose terbaru (Pison, Bab 10)
-#                 memakai 3 consumer paralel karena tiap update menunggu refresh indeks sekitar 1 detik, jadi satu consumer membatasi kira-kira 1 event
-#                 per detik. Untuk demo cukup. Mau 3 (consumer PHP CLI ringan, tetapi s1 hanya punya tersedia sekitar 530 MB): ubah `replicas` di bawah
-#                 ke 3 SESUDAH mengukur memori dengan `9server.sh memori`.
+#  4. search-consumer: 3 replika (sama dengan Compose, commit 51e3cce). Diuji Evan di AWS 30 Nov 2026 dengan
+#                 `scripts/uji_ketahanan.py --tahap indeks-paralel` dari container sementara di jaringan puisi_puisi (port management
+#                 RabbitMQ tidak dibuka di Swarm): 30 puisi / 120 event indeks, 1 replika 99,9 s (BELUM, batas 60 s), 3 replika 39,6 s
+#                 (LULUS), 2,5 kali lebih cepat. Ketiganya mendarat di tiga server berbeda di pool pencarian. Memori tersedia s1/s2/s3 turun
+#                 dari 532/526/534 ke 513/456/489 MB, swap paling tinggi 113 MB. Bila memori s1 sampai s3 kelak di bawah 250 MB, turunkan ke 2.
 #  5. search-service : 2 replika, bukan satu per server (hemat memori Apache/PHP di satu server).
 #
 # TOMBOL DARURAT untuk kode Bab 10 dan 11 (Pison): bawaan kode TETAP AKTIF (tidak ada yang di-nonaktifkan di sini). Buka komentar blok di bagian
@@ -48,7 +49,7 @@ services:
   search-consumer:
     deploy:
       mode: replicated
-      replicas: 1
+      replicas: 3
 
   text-to-speech:
     deploy:
