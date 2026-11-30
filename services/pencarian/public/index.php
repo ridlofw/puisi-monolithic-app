@@ -23,13 +23,9 @@ $path   = rtrim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/', 
 
 $os = new OpenSearch('', Pemutus::bawaan());
 
+//Hanya memeriksa proses ini hidup. Sengaja tidak memanggil OpenSearch: bila healthcheck gagal saat OpenSearch mati, Swarm mengganti container yang seharusnya menyajikan salinan basi. Status sirkuit disertakan sebagai informasi.
 if ($path === '/sehat' && $metode === 'GET') {
-    try {
-        [$kode] = $os->minta('GET', '/_cluster/health');
-        $kode === 200 ? balas(200, 'sukses', 'Search service sehat.') : balas(503, 'error', 'OpenSearch belum siap.');
-    } catch (\Throwable) {
-        balas(503, 'error', 'OpenSearch tidak terjangkau.');
-    }
+    balas(200, 'sukses', 'Search service sehat.', ['sirkuit_opensearch' => Pemutus::bawaan()->status(OpenSearch::TUJUAN)]);
 }
 
 if ($path !== '/api/search') {
