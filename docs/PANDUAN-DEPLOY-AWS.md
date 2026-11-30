@@ -62,7 +62,7 @@ Ingin memeriksa sandbox Anda sendiri sebelum mulai (hanya membaca, tidak membuat
 ## 2. Yang harus disiapkan
 
 - Akun AWS Academy dengan lab **aktif** (tombol Start Lab sudah ditekan dan lampu AWS hijau).
-- Tidak perlu apa pun di laptop: kode diambil dari **GitHub**, cabang `ridlo/scalable-9server` (ganti dengan `main` setelah cabang itu digabung).
+- Tidak perlu apa pun di laptop: kode diambil dari **GitHub**, cabang **`main`** (sejak 30 Nov 2026; cabang `ridlo/scalable-9server` sudah tergabung ke `main` dan tertinggal 8 commit, termasuk perbaikan pencarian PR #8, jadi **jangan dipakai lagi**).
   Server membaca berkas di Linux, jadi akhir barisnya LF dengan sendirinya (`git clone` di Linux; `.gitattributes` menjaga `*.sh`, `*.yaml`, `*.conf`).
 - Gambar latar dari dosen (`latar1.jpeg`, `latar2.jpeg`, `latar3.jpeg`, `latar5.jpeg`) di folder `~/latar` CloudShell (unggah sekali lewat menu Tindakan; folder ini tetap ada antar-sesi).
   Tanpa itu skrip membuat latar pengganti polos.
@@ -102,7 +102,7 @@ dan **tidak diuji di Windows**; pakai CloudShell.
 ## 4. Langkah 1: ambil kode dari GitHub di CloudShell
 
 ```bash
-git clone --depth 1 -b ridlo/scalable-9server https://github.com/ridlofw/puisi-monolithic-app.git ~/puisi9/kode
+git clone --depth 1 -b main https://github.com/ridlofw/puisi-monolithic-app.git ~/puisi9/kode
 cp ~/puisi9/kode/deploy/aws/9server.sh ~/puisi9/kode/deploy/aws/alb.sh ~/
 ```
 
