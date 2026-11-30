@@ -147,7 +147,7 @@ walau kini menampung tiga node Redis dan tiga Sentinel, kelompok B 589 sampai 62
 |---|---|---|
 | **Dipaku ke satu server** (layanan berdata) | `pool` **dan** `slot` (1, 2, 3). Slot `N` berarti anggota klaster ke-`N`, di server berzona `N` | poem-db-1..3, auth-db-1..3, tts-db-1..3, rabbitmq-1..3, opensearch-1..3, poem-db-router-1 dan -2, **redis-1..3 dan redis-sentinel-1..3 (28 Nov)**; SeaweedFS (`puisi.audio=true`) |
 | **Satu salinan per server pool** (`mode: global`) | hanya `pool` | gateway, poem-service, relay, consumer, auth-service, auto-tagging, genre, emosi, HAProxy OpenSearch |
-| **Bebas, jumlah tetap** (`replicas`) | `pool`, Swarm memilih server | Redis (1; hanya sampai 24 Nov), search-service (2), search-consumer (1), text-to-speech (1), auth-db-router (2), tts-db-router (2, maksimal 1 per server), registry (dipaku slot 1) |
+| **Bebas, jumlah tetap** (`replicas`) | `pool`, Swarm memilih server | Redis (1; hanya sampai 24 Nov), search-service (2), search-consumer (3, sejak 30 Nov; sebelumnya 1), text-to-speech (1), auth-db-router (2), tts-db-router (2, maksimal 1 per server), registry (dipaku slot 1) |
 
 Dari `stack.yaml`, tiga layanan `global` dijadikan `replicas` oleh [`override-9server.yaml`](../deploy/aws/override-9server.yaml) supaya hemat memori di server 2 GiB.
 
