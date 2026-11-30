@@ -113,6 +113,27 @@ lalu panduan dijalankan apa adanya dari 12:47 sampai 13:24 UTC. Semua langkah lu
 failover Redis 9 detik, `ujibaru` 9 dari 9. Dua hal baru tercatat (bagian 5): Sentinel di s1 masuk TILT saat image dibangun di s1, dan satu baris `ujibaru` mencetak 0 yang tidak cocok dengan pemeriksaan langsung.
 Resource dibiarkan menyala atas pilihan Ridlo. Cuplikan keluaran: [`deploy-9server-sentinel-28nov.txt`](bukti-aws/log-cloudshell/deploy-9server-sentinel-28nov.txt).
 
+
+### Fase 11 (30 Nov): consumer indeks paralel di AWS (Evan)
+Di Compose `search-consumer` sudah 3 replika (commit `51e3cce`), tetapi `override-9server.yaml` masih 1 karena memori, dan `stack.yaml` mencatat bahwa banyak
+consumer belum diuji di Swarm. Deploy dari nol (tahap 1 dan pencarian; TTS, ALB, dan CloudFront dilewati karena tidak dibutuhkan uji ini), lalu tahap
+`indeks-paralel` dijalankan dari container sementara di jaringan `puisi_puisi`, karena port management RabbitMQ (15672) tidak dibuka di Swarm sehingga
+`status_antrian.py` dari server tidak bisa membaca antrean:
+
+```
+SSM_TUNGGU=120 bash ~/9server.sh jalankan 1 'docker run --rm --network puisi_puisi -v /opt/puisi:/app:ro -w /app -e GATEWAY=http://gateway -e RABBITMQ_API=http://rabbitmq-1:15672/api python:3.12-alpine python scripts/uji_ketahanan.py --tahap indeks-paralel'
+```
+
+| `search-consumer` | 30 puisi (120 event indeks) terindeks, antrean kosong | Memori tersedia s1 / s2 / s3 | Swap s1 / s2 / s3 |
+|---|---|---|---|
+| 1 replika | **99,9 s** (BELUM, batas 60 s) | 532 / 526 / 534 MB | 94 / 24 / 39 MB |
+| 3 replika (`docker service scale`, tiga server berbeda) | **39,6 s** (LULUS) | 513 / 456 / 489 MB | 113 / 36 / 50 MB |
+
+Hasilnya sejalan dengan Compose (99,8 s menjadi 36,7 s). Biaya memori sekitar 20 sampai 70 MB per consumer, sisa memori s1 sampai s3 tetap di atas 450 MB,
+jadi `override-9server.yaml` diubah ke 3 replika. Status `[status ssm s1: Failed]` pada uji 1 replika hanya kode keluar 1 dari tahap BELUM, bukan galat.
+Dua temuan kecil: `bersihkan` gagal bila TTS tidak dipasang (membutuhkan PRIMARY tts-db), dan pola akunnya (`e2e...`, `uji...`) tidak mencakup akun `tahan...`
+buatan `uji_ketahanan.py`.
+
 ---
 
 ## 3. Hasil terukur
@@ -299,6 +320,8 @@ Tangkapan layar (header AWS yang memuat nomor akun sudah dipotong):
 | `26-percobaan-instance-ke-10-berhasil-dibuat.jpg` | AWS menerima instance ke-10 (saya hapus segera) |
 | `27-uji-batas-region-dihentikan-9-detik.jpg` | instance di `us-west-2` dihentikan sistem lab 9 detik setelah peluncuran |
 | `28-aplikasi-9server-sentinel-lewat-https-28nov.jpg` | (28 Nov) halaman aplikasi versi final lewat HTTPS CloudFront |
+| `29-indeks-1-consumer.png`, `30-indeks-3-consumer.png` | (30 Nov) `indeks-paralel`: 99,9 s dengan 1 consumer, 39,6 s dengan 3 consumer |
+| `31-memori-sebelum-sesudah-3-consumer.png` | (30 Nov) `9server.sh memori` sebelum dan sesudah scale ke 3 consumer |
 
 Log CloudShell di [`log-cloudshell/`](bukti-aws/log-cloudshell/): `swarm.log` (pembentukan Swarm), `cek.log` (keadaan layanan), `verifikasi.log`, `lambda.log` (skrip gambar; akhiran nomor akun sudah dihapus),
 `mon.log` (pemantau 508 probe), `saat-mati.txt` (probe saat server dimatikan), `uji-instance-ke-10.log`, `uji-batas-instance.log`, `uji-batas-pelaku.log`, `uji-batas-region.log`, `uji-tipe-instance.log`, `analisis-batas.log` (batas EC2), `penempatan-layanan.txt` (penempatan sebenarnya), `uji-pison-23nov.txt` (kode Pison), `deploy-9server-sentinel-28nov.txt` (28 Nov: deploy dari nol, Redis Sentinel, failover, TILT, memori).

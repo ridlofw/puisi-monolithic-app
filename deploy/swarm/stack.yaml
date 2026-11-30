@@ -932,9 +932,10 @@ services:
         delay: 10s
       restart_policy: *ulang-terus
 
-  # USULAN: di Compose hanya 1 replika. Di sini satu per server pool pencarian. Penangan.php
-  # memakai doc_as_upsert dan komentarnya menyatakan urutan event tidak dijamin, jadi
-  # banyak consumer aman menurut kode, tetapi BELUM diuji. Evan perlu menyetujui.
+  # Satu per server pool pencarian (Compose juga 3 replika sejak commit 51e3cce). Penangan.php
+  # memakai doc_as_upsert dan urutan event tidak dijamin, jadi banyak consumer aman.
+  # Disetujui dan diuji Evan di AWS 30 Nov 2026: 120 event indeks 99,9 s dengan 1 consumer,
+  # 39,6 s dengan 3 consumer. Di sandbox 9 server, override-9server.yaml memakai replicated 3.
   search-consumer:
     image: "${REGISTRY:-localhost:5000}/puisi-pencarian:${TAG:-v1}"
     command: ["php", "bin/consumer.php"]
