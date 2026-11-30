@@ -21,10 +21,15 @@ Cara kerja dan pengaman:
   menggandakan dokumen.
 - --opensearch URL (opsional) memeriksa /_cluster/health dulu dan menolak memutar bila klaster merah atau
   tidak terjangkau, karena pesan hanya akan kembali ke DLQ.
-- Mode lihat (tanpa --ya) mengintip pesan dan mengembalikannya ke DLQ. Bagi quorum queue RabbitMQ 4 itu dihitung
-  sebagai satu pengiriman, dan DLQ ini tidak punya x-delivery-limit sendiri (bawaan RabbitMQ 4: 20) maupun
-  dead letter exchange, jadi pesan yang sudah diintip sekitar 20 kali DIBUANG. Karena itu yang diintip hanya
-  --intip pesan pertama (bawaan 5), dan mode lihat tidak perlu dijalankan berulang-ulang. Mode --ya tidak terkena.
+- Mode lihat (tanpa --ya) mengambil --intip pesan pertama (bawaan 5) dalam SATU permintaan lalu mengembalikannya
+  ke DLQ. Satu permintaan, karena quorum queue menaruh pesan yang dikembalikan di depan antrean: lima permintaan
+  terpisah akan menampilkan pesan yang sama lima kali.
+- Pengembalian pesan oleh mode lihat: sampai RabbitMQ 4.2 setiap pengembalian menaikkan delivery-count, dan pesan
+  yang melewati delivery-limit (bawaan 20) di-dead-letter atau dibuang; DLQ ini tidak punya dead letter exchange.
+  Sejak RabbitMQ 4.3 pengembalian biasa hanya menaikkan acquired-count dan tidak dihitung terhadap batas itu
+  (https://www.rabbitmq.com/blog/2026/04/23/rabbitmq-4.3-release). Proyek ini memakai rabbitmq:4-management
+  (teruji di 4.4.1: satu pesan diambil 34 kali dan tetap ada), jadi risikonya hanya berlaku bila image disematkan
+  ke 4.0 sampai 4.2. Mode --ya tidak mengembalikan pesan, jadi tidak terkena.
 
 Di AWS (port management RabbitMQ tidak dibuka), jalankan dari container di jaringan Swarm, misalnya:
     docker run --rm --network puisi_puisi -v /opt/puisi:/app:ro -w /app -e RABBITMQ_API=http://rabbitmq-1:15672/api \\
@@ -43,8 +48,9 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rabbit  # noqa: E402
 
-# header yang dibuang sebelum diterbitkan ulang: penghitung percobaan consumer dan jejak dead letter RabbitMQ
-HEADER_DIBUANG = {'x-percobaan', 'x-death', 'x-first-death-exchange', 'x-first-death-queue',
+# header yang dibuang sebelum diterbitkan ulang: penghitung percobaan consumer, penghitung pengiriman quorum queue
+# (x-delivery-count, x-acquired-count sejak RabbitMQ 4.3), dan jejak dead letter RabbitMQ
+HEADER_DIBUANG = {'x-percobaan', 'x-death', 'x-delivery-count', 'x-acquired-count', 'x-first-death-exchange', 'x-first-death-queue',
                   'x-first-death-reason', 'x-last-death-exchange', 'x-last-death-queue', 'x-last-death-reason'}
 # properti AMQP yang disalin apa adanya
 PROPERTI_DISALIN = ('content_type', 'content_encoding', 'delivery_mode', 'priority', 'correlation_id',
@@ -59,15 +65,29 @@ def info_queue(nama):
     return rabbit.panggil('GET', '/queues/%s/%s' % (rabbit.VHOST, q(nama)))
 
 
-def ambil(dlq, kembalikan):
-    """Ambil satu pesan. kembalikan=True hanya mengintip (pesan dikembalikan ke DLQ)."""
+def ambil(dlq):
+    """Ambil satu pesan dan hapus dari DLQ."""
     hasil = rabbit.panggil('POST', '/queues/%s/%s/get' % (rabbit.VHOST, q(dlq)), {
         'count': 1,
-        'ackmode': 'ack_requeue_true' if kembalikan else 'ack_requeue_false',
+        'ackmode': 'ack_requeue_false',
         'encoding': 'auto',
         'truncate': 5000000,
     })
     return hasil[0] if hasil else None
+
+
+def intip(dlq, jumlah):
+    """Ambil sampai `jumlah` pesan dalam SATU permintaan lalu kembalikan semuanya ke DLQ.
+
+    Satu permintaan, bukan satu per pesan: quorum queue menaruh pesan yang dikembalikan di depan antrean,
+    jadi permintaan satu-satu berulang akan mendapat pesan yang sama.
+    """
+    return rabbit.panggil('POST', '/queues/%s/%s/get' % (rabbit.VHOST, q(dlq)), {
+        'count': jumlah,
+        'ackmode': 'ack_requeue_true',
+        'encoding': 'auto',
+        'truncate': 50000,
+    }) or []
 
 
 def terbitkan(tujuan, pesan, headers):
@@ -156,10 +176,7 @@ def main():
     if not a.ya:
         n = max(0, min(jumlah, a.intip))
         print('Mode lihat (tanpa --ya): %d pesan pertama, dikembalikan ke DLQ.' % n)
-        for _ in range(n):
-            pesan = ambil(a.dlq, kembalikan=True)
-            if not pesan:
-                break
+        for pesan in intip(a.dlq, n):
             print('  ' + ringkas(pesan))
         print('Belum ada yang dipindah. Untuk memindah: tambahkan --ya')
         return
@@ -178,7 +195,7 @@ def main():
     jejak = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     with open(path, 'a', encoding='utf-8') as cadangan:
         for i in range(jumlah):
-            pesan = ambil(a.dlq, kembalikan=False)
+            pesan = ambil(a.dlq)
             if not pesan:
                 break
             cadangan.write(json.dumps(pesan, ensure_ascii=False) + '\n')

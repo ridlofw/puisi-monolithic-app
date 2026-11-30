@@ -59,7 +59,24 @@ saat OpenSearch mati, ia hanya menggagalkan pesannya.
 
 Setiap update menunggu refresh indeks sekitar 1 detik, jadi Compose menjalankan 3 consumer paralel pada
 queue yang sama. Update memakai `retry_on_conflict=3` karena dua event satu puisi bisa mengenai dokumen yang
-sama bersamaan. Deploy AWS (`deploy/aws/override-9server.yaml`) menjalankan 1 consumer untuk menghemat memori.
+sama bersamaan. Deploy AWS (`deploy/aws/override-9server.yaml`) juga menjalankan 3 consumer, satu per server
+pool pencarian: diuji 30 Nov 2026, 120 event indeks 99,9 s dengan 1 consumer menjadi 39,6 s dengan 3 consumer.
+
+### Memutar ulang DLQ sesudah OpenSearch pulih
+
+Saat OpenSearch mati, event yang datang gagal tiga kali dalam beberapa detik lalu masuk `q.pencarian-indeks.dlq`,
+dan tidak ada yang mengambilnya kembali. Puisi yang dikirim, di-tag, atau dianalisis selama gangguan tidak muncul
+atau tidak diperbarui di pencarian. Hal yang sama terjadi pada deploy AWS dari nol, karena puisi uji dibuat
+sebelum pencarian dipasang. Setelah OpenSearch pulih:
+
+```
+python scripts/putar_ulang_dlq.py           # lihat isi DLQ, tidak memindah apa pun
+python scripts/putar_ulang_dlq.py --ya      # pindahkan kembali ke q.pencarian-indeks
+```
+
+Setiap pesan disalin dulu ke berkas cadangan, header percobaan dibuang supaya consumer mencoba tiga kali lagi,
+dan pesan yang gagal diterbitkan dikembalikan ke DLQ. Aman diulang karena consumer memakai `doc_as_upsert`.
+Di AWS skrip dijalankan dari container di jaringan Swarm; perintahnya ada di kepala skrip.
 
 ## Cache
 
